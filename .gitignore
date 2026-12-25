@@ -1,0 +1,33 @@
+# secrets
+.env
+
+# python / uv
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# OS
+.DS_Store
+
+# everything a machine can re-fetch: HTTP and LLM response caches, raw third-party downloads
+# (ToxoDB, PlasmoDB, UniProt, NCBI Gene, ModEx, TRRUST) and hand-collected PDFs
+.cache/
+
+# paper text is never committed. Fetched full text now lives in .cache/; papers/ keeps only its README.
+papers/*/*/
+*.pdf
+
+# meeting recording and transcript: background only, and not reproducible
+Context/
+
+# throwaway one-off code, deleted when its output is final
+tmp/
+
+# Kourosh's original BEL Large Corpus files (human), kept on disk untouched and out of commits
+Benchmark/bel_original/
+
+# every judging workbook: they hold paper text (quotes, checked sentences), never committed.
+# Named <date>_<what>_<model>.xlsx since 2026-12-22; the older stage2_/stage3_ names are kept here for the archive.
+review/*.xlsx
+review/old/

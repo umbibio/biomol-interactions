@@ -1,0 +1,67 @@
+[project]
+name = "biomol"
+version = "0.1.0"
+description = "Evidence-backed, signed biomolecular interactions from the Plasmodium and Toxoplasma literature"
+requires-python = ">=3.10"
+# What the code imports, and nothing else. pypdf, spacy (with en-core-sci-sm, click and numpy),
+# langgraph, langgraph-checkpoint-sqlite and fonttools went when the pipeline did: nothing has
+# imported them since, and they were most of the install.
+dependencies = [
+    "requests>=2.31",
+    "python-dotenv>=1.0",
+    "openpyxl>=3.1.5",
+    "openai>=3.46.0",
+    "pydantic>=2.14.3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.17.4",
+    "vulture>=2.16",
+    # the tests build fake API errors from the HTTP library the openai client uses
+    "httpx2>=0.29",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# No [project.scripts]. The `biomol` command pointed at `biomol.cli:main`, which went with the
+# pipeline; declaring it made `uv sync` install a command that failed on import. A CLI goes back in
+# here when there is something for it to run.
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/biomol"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+# F = pyflakes (unused imports and variables, undefined names), E/W = pycodestyle,
+# I = import order, B = bugbear, UP = pyupgrade. The point of this config is the dead-code
+# rules; style is kept to what does not fight the existing prose-style comments.
+select = ["F", "E", "W", "I", "B", "UP"]
+ignore = [
+    "E501",    # line length is enforced by line-length above, not by the linter's own limit
+    "B008",    # function call in a default argument: used deliberately for Path defaults
+    # `l` as a loop variable over lines of a file. A mechanical rename to `line` silently broke 8
+    # tests, because in `{l: c[l] for l in LABELS}` the key and the value are not both reachable
+    # by the same pattern. It is a legibility rule, not the dead-code rule this config is for,
+    # and it is not worth a hand edit in 25 places.
+    "E741",
+    "B905",    # zip(strict=) would change behaviour on ragged input; the call sites rely on it
+    "B017",    # pytest.raises(Exception) in two tests that assert *any* failure, deliberately
+    "E702",    # three one-line `a = x; b = y` pairs in a tight parser loop, kept for width
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]   # bare assert False is fine in a test
+
+[tool.vulture]
+min_confidence = 80
+paths = ["src", "tests"]
