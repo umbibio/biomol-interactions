@@ -1,7 +1,8 @@
 # CLAUDE.md — Biomolecular Interaction Knowledge Base (Plasmodium main, Toxoplasma dev set)
 
 **The project is being rebuilt one component at a time, and the prose documents are not back yet.**
-This file plus the per-component READMEs are the whole map:
+This file, the root `README.md` and the per-component READMEs are the whole map:
+- `README.md` — what the project does, how a run works, and how to run it
 - `genes/README.md` — the gene dictionary of each organism, where its names come from, how to rebuild it
 - `Benchmark/pf_generif/README.md` — the gene-recognition test, its pass bar, and the scores
 - `Benchmark/pf_checked/README.md` — the same recogniser on the hand-checked rows in `review/`
@@ -10,8 +11,10 @@ Everything else written before 2026-11-13 (`README.md`, `STATUS.md`, `docs/CURAT
 `docs/WHAT_WE_LEARNED.md`, `docs/LABELING_GUIDELINES.md`, `docs/OUTPUT_FORMAT.md`,
 `docs/literature/`, `docs/AGENTIC_DESIGN.md`, `docs/HANDOFF.md`, `docs/PROJECT_CONTEXT.md`,
 `docs/EVIDENCE_SCHEMA.md`, `docs/FINDINGS.md`, `docs/RELIABILITY.md`, `docs/WHAT_TO_SEND_US.md`) is
-**gone from the working tree** and lives in git history at tag `workflow-v2.2`. Do not send a session
-to read them; recover one with `git show workflow-v2.2:<path>` if it is actually needed.
+**gone from the working tree**. They live in the git history of the original working repository at
+tag `workflow-v2.2`, which this shared repository does not carry: its history starts at the first
+commit here. Do not send a session to read them; in the original repository, recover one with
+`git show workflow-v2.2:<path>` if it is actually needed.
 
 ## What this project is
 
@@ -37,7 +40,7 @@ post-translational modifications; transcriptional regulation, TF to gene; histon
 
 **Our decisions, not the PI's:** named natural small molecules count as partners, synthetic
 compounds do not; and the histone-source rule with its variant exception. Both were written up in
-`docs/CURATION_GUIDE.md` §7, now only at tag `workflow-v2.2`.
+`docs/CURATION_GUIDE.md` §7, now only at tag `workflow-v2.2` in the original repository.
 
 The goal is **not** "two gene names in one sentence". It is: what relationship do the
 *experiments* support, how strongly, and with what sign.
@@ -116,7 +119,7 @@ accuracy figure for the whole pipeline, because there is no pipeline right now.
   final test, and after it is read nothing may be changed and re-scored on it.
 - **Hard cases are a separate check.** The two text–data-conflict pairs
   (`40558503 PfGCN5 → AP2-P`, `32094587 MORC → HDAC3`) test whether the conflict is flagged; they
-  never enter the main scores. The fixture went with the pipeline (tag `workflow-v2.2`).
+  never enter the main scores. The fixture went with the pipeline (tag `workflow-v2.2`, original repository only).
 - **One-off data-making code lives in `tmp/`**, which is git-ignored and never committed. What gets
   committed is the data it produced and the notes saying how.
 
