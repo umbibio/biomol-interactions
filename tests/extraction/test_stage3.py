@@ -136,6 +136,11 @@ BASE = {"molecule_a": "Kinase X", "molecule_b": "Protein Y", "type_a": "protein"
         "context": "c", "hedged": "no", "hedge_words": "", "sentence_numbers": [1], "note": "n"}
 
 
+def _checked_rel(rel, tier: str):
+    from biomol.extraction.schema import CheckedRelationship
+    return CheckedRelationship(**rel.model_dump(), quote="q", citation="ok", citation_note="", tier=tier)
+
+
 def full(**over):
     from biomol.extraction.schema import Relationship
     return Relationship.model_validate({**BASE, **over})
@@ -150,9 +155,10 @@ def test_duplicate_groups_match_names_in_either_order_and_keep_sources_and_effec
             full(molecule_a="PfCK2α-HA", molecule_b="VAR2CSA", site="", site_resolved="no"),
             full(molecule_a="PfCK2α", molecule_b="VAR2CSA", effect="binds", site="", what_changed="binding",
                  modification_type="")]
-    assert duplicate_groups(rows) == [[0, 1, 4]]      # 2: other source; 3: other pair; 5: another claim, not a copy
-    diff = differing_fields([rows[i] for i in (0, 1, 4)])
-    assert {"molecule_a", "molecule_b", "site", "site_resolved", "sentence_numbers"} <= set(diff)
+    assert duplicate_groups(rows) == [[1, 4]]         # 0: names a site, the other two do not (2026-12-27);
+    #                                   2: other source; 3: other pair; 5: another claim, not a copy
+    diff = differing_fields([rows[i] for i in (1, 4)])
+    assert {"molecule_a", "molecule_b", "site_resolved", "sentence_numbers"} <= set(diff)
     assert "source" not in diff and "effect" not in diff and "readout" not in diff
     assert duplicate_groups(rows[2:4]) == []
 
@@ -161,17 +167,19 @@ def test_two_organisms_for_one_molecule_are_not_duplicates_but_not_stated_matche
     from biomol.extraction.stage3 import duplicate_groups
     pf = dict(molecule_a="PfCK2α", molecule_b="VAR2CSA", site="")
     hu = dict(molecule_a="HuCK2α", molecule_b="VAR2CSA", organism_a="human", site="")
-    rows = [full(**pf), full(**hu), full(**{**pf, "site": "S433"}), full(**{**hu, "site": "S1068"})]
+    rows = [full(**pf), full(**hu), full(**pf, sentence_numbers=[2]), full(**hu, sentence_numbers=[2])]
     assert duplicate_groups(rows) == [[0, 2], [1, 3]]                # a parasite and a human kinase: two groups
-    same = [full(**hu), full(molecule_a="VAR2CSA", molecule_b="CK2α", organism_a="not stated",
+    same = [full(**hu), full(molecule_a="VAR2CSA", molecule_b="CK2α", organism_a="not stated", site="",
                                 organism_b="H. sapiens"),           # reversed; "not stated" matches P. falciparum
             full(**{**hu, "organism_a": "Homo sapiens"})]           # human, H. sapiens, Homo sapiens: one organism
     assert duplicate_groups(same) == [[0, 1, 2]]
     clash = [full(**hu, organism_b="not stated"), full(**pf, organism_b="not stated"),
-             full(molecule_a="CK2α", molecule_b="VAR2CSA", organism_a="not stated")]
+             full(molecule_a="CK2α", molecule_b="VAR2CSA", organism_a="not stated", site="")]
     assert duplicate_groups(clash) == [[0, 2]]                      # "not stated" joins the first group only
     calf = full(molecule_a="PfGCN5", molecule_b="histone H3", organism_b="calf")
     assert duplicate_groups([calf, full(molecule_a="PfGCN5", molecule_b="histone H3")]) == []
+    assert duplicate_groups([calf, full(molecule_a="PfGCN5", molecule_b="histone H3",
+                                        organism_b="calf", sentence_numbers=[2])]) == [[0, 1]]
 
 
 def test_two_directions_for_one_pair_are_not_duplicates_but_one_write_up_twice_is():
@@ -194,7 +202,7 @@ def test_counts_are_plain_tallies():
     from biomol.extraction.stage3 import other_notes, paper_tallies, tallies
     rels = [full(molecule_b="P1", effect="binds", evidence_type=["one-on-one test"]),
             full(molecule_b="P4", site="", site_resolved="no"),
-            full(molecule_b="P4", site="S1"),                                                        # duplicate of P4
+            full(molecule_b="P4", site="", site_resolved="no", readout="r2"),                        # duplicate of P4
             full(molecule_b="histone H3", type_b="protein state", state_b="H3K9ac", site="K9",
                  effect="acetylates", modification_type="acetylation"),
             full(molecule_a="PfH2B.Z", type_a="protein state", state_a="PfH2B.Zac", molecule_b="P8"),
@@ -212,15 +220,16 @@ def test_counts_are_plain_tallies():
     assert totals["no_effect"] == 1 and totals["conclusion_rows"] == 1
 
 
-def test_named_sites_and_consequence_rows_are_not_duplicates_but_an_empty_site_matches_any():
+def test_named_sites_and_consequence_rows_are_not_duplicates_and_nor_is_a_siteless_row():
     from biomol.extraction.stage3 import duplicate_groups
     pair = dict(molecule_a="PfCK2α", molecule_b="VAR2CSA")
     sited = [full(**pair, site=s) for s in ("S433", "S453", "T821", "S980", "S1068")]
     assert duplicate_groups(sited) == []                             # one row per named site is allowed
     siteless = full(**pair, site="", site_resolved="no")
     binds = full(**pair, effect="binds", site="", site_resolved="no", what_changed="binding", modification_type="")
-    assert duplicate_groups(sited + [siteless, binds]) == [[0, 5]]     # a siteless row beside sited rows is one;
-    #                                                                   the binds row is another claim, not a copy
+    assert duplicate_groups(sited + [siteless, binds]) == []           # since 2026-12-27 a siteless row beside
+    #                                       sited rows is its own row; the binds row is another claim, as before
+    assert duplicate_groups([siteless, full(**pair, site="", site_resolved="no")]) == [[0, 1]]   # both siteless
     act = dict(**pair, effect="activates", site="", what_changed="activity", modification_type="")
     assert duplicate_groups(sited + [full(**act)]) == []             # a measured consequence is its own row
     assert duplicate_groups([full(**act), full(**act)]) == [[0, 1]]
@@ -244,30 +253,95 @@ def test_two_claims_about_one_pair_are_not_duplicates_but_are_counted():
     assert pairs_with_several_effects(earlier) == []                 # this paper and earlier work are kept apart
 
 
-def test_two_named_states_are_not_duplicates_but_an_empty_state_matches_any():
+def test_a_named_state_and_an_empty_one_are_two_rows():
+    """Since 2026-12-27 the state must match exactly. The papers behind five groups on the 2026-12-26 sol sheet
+    show why: a row naming a mark and a row leaving the state empty were two different measurements in every case
+    read (the mark blot against the free-histone assay; total Pf H2B.Z against the acetylated form)."""
     from biomol.extraction.stage3 import duplicate_groups
     h3 = dict(molecule_a="PfGCN5", molecule_b="histone H3", type_b="protein state", effect="acetylates",
               modification_type="acetylation", site="")
     rows = [full(**h3, state_b="H3K9ac"), full(**h3, state_b="H3K14ac"), full(**h3, state_b="")]
-    assert duplicate_groups(rows) == [[0, 2]]                        # the state-less row joins the first group only
-    assert duplicate_groups(rows[:2]) == []                          # two named marks are two relationships
-    mark_as_molecule = full(**{**h3, "molecule_b": "H3K9ac"})        # the same claim written the v2.0 way
-    assert duplicate_groups([mark_as_molecule, full(**h3, state_b="H3K9ac")]) == [[0, 1]]
+    assert duplicate_groups(rows) == []                              # three claims, no copy among them
+    assert duplicate_groups([rows[2], full(**h3, state_b="")]) == [[0, 1]]        # two state-less rows still group
+    assert duplicate_groups([rows[0], full(**h3, state_b="H3K9ac")]) == [[0, 1]]  # and two of one mark
+    mark_as_molecule = full(**{**h3, "molecule_b": "H3K9ac"})        # the claim written the v2.0 way, before the
+    assert duplicate_groups([mark_as_molecule, rows[0]]) == []       # mark moved into state: now its own row
 
 
-def test_the_run_sheet_carries_what_the_file_name_dropped():
-    """File names are <date>_batch3_<model>.xlsx, so the provenance lives in the workbook's "run" tab."""
-    from biomol.extraction import config
+def test_one_cited_finding_written_twice_is_a_duplicate_whatever_its_state():
+    """40156869 states a result cited from [14] in the Introduction and again in the Discussion, and the model
+    wrote a row for each, one naming the acetylated form and one not. Neither measured anything here, which is
+    what separates it from two measurements of one pair."""
+    from biomol.extraction.stage3 import duplicate_groups
+    cited = dict(molecule_a="PfSir2A", molecule_b="Pf H2B.Z", type_b="protein", effect="decrease",
+                 direction="decrease", what_changed="protein level", modification_type="", site="",
+                 site_resolved="no", source="earlier work", cited_ref="[14]", evidence_type=["not clear"],
+                 experiment="", readout="", direct="unknown")
+    rows = [full(**cited, state_b="", sentence_numbers=[28]),
+            full(**{**cited, "type_b": "protein state"}, state_b="acetylated Pf H2B.Z", sentence_numbers=[390])]
+    assert duplicate_groups(rows) == [[0, 1]]
+    other_ref = [rows[0], full(**{**cited, "cited_ref": "[31]"}, state_b="acetylated Pf H2B.Z")]
+    assert duplicate_groups(other_ref) == []                         # a different paper cited: a different finding
+    measured = [rows[0], full(**{**cited, "type_b": "protein state", "experiment": "ChIP-seq",
+                                "readout": "the acetylated form rose"}, state_b="acetylated Pf H2B.Z")]
+    assert duplicate_groups(measured) == []                          # a row that measured something is not this
+    marks = dict(cited, molecule_a="PfGCN5", molecule_b="histone H3", type_b="protein state",
+                 effect="acetylates", direction="increase", modification_type="acetylation", cited_ref="[55]")
+    two_marks = [full(**marks, state_b="H3K9ac"), full(**marks, state_b="H3K14ac")]
+    assert duplicate_groups(two_marks) == []                         # two named marks from one reference are two
+    assert duplicate_groups([full(**marks, state_b="H3K9ac"), full(**marks, state_b="")]) == [[0, 1]]
+
+
+def test_the_summary_tab_totals_the_run_and_keeps_the_provenance():
+    """File names are <date>_batch3_<model>.xlsx, so the summary tab carries what the name drops: the model, the
+    exact prompt and the commit. Every figure on it is a total of numbers the papers tab already holds."""
+    from biomol.extraction import config, judging
     from biomol.extraction.extract import prompt_sha256
-    from biomol.extraction.stage3 import run_facts, sheet_path
+    from biomol.extraction.stage3 import sheet_path, summary_facts
     papers = [{"paper_id": "42424253"}, {"paper_id": "41305314"}]
-    runs = {"42424253": SimpleNamespace(relationships=[1, 2], calls=[{"cost_usd": 0.5}], result=None),
-            "41305314": SimpleNamespace(relationships=[], calls=[{"cost_usd": 0.25}], result=None)}
-    facts = dict(run_facts(papers, runs))
+    call = {"cost_usd": 0.5, "cache_hit": True, "prompt_tokens": 100, "completion_tokens": 20}
+    runs = {"42424253": SimpleNamespace(relationships=[1, 2], calls=[call], result=None, tool_calls=[1, 2, 3]),
+            "41305314": SimpleNamespace(relationships=[], calls=[{**call, "cost_usd": 0.25, "cache_hit": False}],
+                                        result=None, tool_calls=[])}
+    facts = summary_facts(papers, runs, elapsed_s=185.4)
     assert facts["model"] == config.MODEL and facts["prompt_sha256"] == prompt_sha256()
-    assert facts["rows"] == "2" and facts["cost_usd"] == "0.750" and facts["assay_notes"] == "0"
-    assert facts["papers"] == "2: 42424253, 41305314"
+    assert facts["rows"] == 2 and facts["cost"] == "$0.750" and facts["assay_notes"] == 0
+    assert facts["papers"] == 2 and facts["tool_calls"] == 3 and facts["model_calls"] == 2
+    assert facts["new_calls"] == 1 and facts["input_tokens"] == 200 and facts["output_tokens"] == 40
     assert sheet_path().name == f"{facts['date']}_batch3_{config.MODEL.rsplit('-', 1)[-1]}.xlsx"
+
+    said = dict(judging.summary_rows(facts))
+    assert said["How long it took"] == "3 minutes 5 seconds"          # plain words, not 185.4
+    assert said["Cost"] == "$0.750" and said["Papers read"] == "2"      # one call was new: no cache clause
+    assert said["Commit"] == facts["commit"] and said["Prompt hash"] == facts["prompt_sha256"]
+    assert "ignore this block" in said["For our records"]
+    cached = judging.summary_rows({**facts, "new_calls": 0})
+    assert "came from our own saved copies" in dict(cached)["How long it took"]
+
+
+def test_the_working_view_is_a_view_and_explains_every_column():
+    """The reader's tabs add nothing: the same rows, the same values, sorted and with two empty columns for the
+    answer. Every column of the workbook has a plain-English line in the columns tab."""
+    from biomol.extraction import judging
+    from biomol.extraction.stage3 import model_rows, view_rows
+    rels = [full(molecule_b="P1", effect="binds", evidence_type=["one-on-one test"]),
+            full(molecule_b="P2", site="")]
+    checked = [_checked_rel(r, tier) for r, tier in zip(rels, ("parasite_host", "targeted_gold_standard"))]
+    papers = [{"paper_id": "a", "checked": [], "full": SimpleNamespace(section_of={1: "Results"})}]
+    mrows = model_rows(papers, {"a": SimpleNamespace(relationships=checked, status="passed first time")})
+    view = view_rows(mrows)
+    assert [x["id"] for x in view] == ["m002", "m001"]                # targeted gold standard comes first
+    assert set(view[0]) == set(judging.VIEW_COLUMNS)
+    assert view[0]["verdict"] == "" and view[0]["curator_note"] == ""
+    assert view[0]["molecule_b"] == "P2" and view[1]["tier"] == "parasite_host"
+    rows = judging.column_rows(judging.VIEW_COLUMNS, judging.example_values(mrows, {}))
+    assert [r[0] for r in rows] == judging.VIEW_COLUMNS
+    assert all(r[1] and "No definition" not in r[1] for r in rows)    # every column is explained
+    assert dict((r[0], r[3]) for r in rows)["readout"] == "the model"
+    assert dict((r[0], r[3]) for r in rows)["tier"] == "the code"
+    assert dict((r[0], r[3]) for r in rows)["verdict"] == "you"
+    assert "increase" in dict((r[0], r[2]) for r in rows)["direction"]
+    assert judging.column_rows(["not_a_column"], {})[0][1].startswith("No definition")
 
 
 # --- running papers in parallel ---

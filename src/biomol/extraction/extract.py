@@ -3,26 +3,20 @@ node later.
 
     run = extract("38969256", numbered_text)
     run.status          # "passed first time" | "passed after retry" | "failed"
-    run.relationships   # CheckedRelationship rows: the model's fields + quote + citation
+    run.relationships   # CheckedRelationship rows: the model's fields + quote + citation + qa_flags + tier
 
 How it works:
 1. The instructions are the prompt file `config.PROMPT_PATH`, word for word; the user message is the numbered
-   text. The model may call find_sentence as often as it likes, up to `MAX_TOOL_CALLS`; every call is logged.
-2. Its final answer is checked against `schema.Extraction`. If the check fails, the errors are sent back once and
-   the model is asked to fix them. If the second answer fails too, the run is recorded as failed. Nothing is
-   repaired in code.
-3. Code then copies the cited sentences into `quote` and checks that both molecule names appear in them (loose:
-   case, spacing, hyphens and Greek letters ignored). If not, the row is marked "citation unclear" and kept.
+   text. When `config.USE_FIND_SENTENCE_TOOL` is True, the model may call `find_sentence` up to `MAX_TOOL_CALLS`.
+2. When `config.STRUCTURED_OUTPUTS` is True, the Responses / Chat Completions payload includes a strict JSON Schema
+   derived from `schema.Extraction`. Its final answer is checked against `schema.Extraction`. If the check fails,
+   the errors are sent back once and the model is asked to fix them. Nothing is repaired in code.
+3. Code then copies the cited sentences into `quote`, checks that both molecule names appear in them (with a
+   local ±2-sentence / `find_sentence` suggestion when unclear), attaches cross-field `qa_flags`, resolves
+   `cited_ref` to `cited_pmid`/`cited_doi` if `references` is provided, and assigns `tier`. Every row is kept.
 
-Every raw model answer is cached under `.cache/extraction/` (git-ignored), keyed by the whole request, so a rerun
-costs nothing. Several workers (threads or processes) may share the cache: a cache file is written whole or not at
-all (temporary file, then rename), and a lock file per request lets only one worker call the API for it; any other
-worker asking for the same request waits, then reads the cached answer. `cached_complete` reads the cache only and
-never calls the API, for replaying an earlier run at no cost.
-
-Rate limits: a 429 answer is waited out and retried (the wait the server asks for, else a growing wait), up to
-`RATE_LIMIT_MAX_WAIT_S` in total per call; it is counted, not treated as a failure. An exhausted quota
-("insufficient_quota") is not retried. Connection errors, timeouts and server errors get `TRANSIENT_TRIES` tries.
+Supports both OpenAI's Responses API (`openai_complete`, default) and OpenAI-compatible Chat Completions endpoints
+(`chat_completions_complete`, set `LLM_API_MODE=chat` for local vLLM/SGLang/Ollama servers on HPC clusters).
 """
 from __future__ import annotations
 
@@ -46,8 +40,10 @@ from pydantic import ValidationError
 from biomol.gene_recognition.text import normalize_cased
 
 from . import config
-from .schema import CheckedRelationship, Extraction
+from .fulltext import resolve_cited_ref
+from .schema import CheckedRelationship, Extraction, qa_flags
 from .sentences import find_sentence, parse_numbered
+from .tier import classify_tier
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +92,35 @@ def prompt_sha256() -> str:
     return hashlib.sha256(prompt().encode()).hexdigest()
 
 
+def extraction_json_schema() -> dict:
+    """Strict JSON Schema for `Extraction`, compatible with OpenAI Structured Outputs (Responses & Chat APIs)."""
+    schema = Extraction.model_json_schema()
+
+    def _strictify(node: dict) -> None:
+        if node.get("type") == "object" and "properties" in node:
+            node["additionalProperties"] = False
+            node["required"] = list(node["properties"].keys())
+        for key in ("properties", "$defs", "definitions"):
+            sub = node.get(key)
+            if isinstance(sub, dict):
+                for child in sub.values():
+                    if isinstance(child, dict):
+                        _strictify(child)
+        for key in ("items", "additionalProperties"):
+            child = node.get(key)
+            if isinstance(child, dict):
+                _strictify(child)
+        for key in ("anyOf", "oneOf", "allOf"):
+            seq = node.get(key)
+            if isinstance(seq, list):
+                for child in seq:
+                    if isinstance(child, dict):
+                        _strictify(child)
+
+    _strictify(schema)
+    return schema
+
+
 @dataclass
 class ExtractionRun:
     paper_id: str
@@ -120,24 +145,84 @@ def _summarise(response: dict) -> dict:
             "model": response.get("model")}
 
 
+def _summarise_chat(response: dict) -> dict:
+    """The parts of a Chat Completions API answer converted to the same shape as `_summarise`."""
+    choice = (response.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    text = msg.get("content") or None
+    raw_calls = msg.get("tool_calls") or []
+    calls = [{"call_id": c["id"], "name": c["function"]["name"], "arguments": c["function"]["arguments"]}
+             for c in raw_calls]
+    output: list[dict] = []
+    if raw_calls:
+        output.append({"role": "assistant", "content": text, "tool_calls": raw_calls})
+    elif text is not None:
+        output.append({"role": "assistant", "content": text})
+    u = response.get("usage") or {}
+    usage = {
+        "input_tokens": u.get("prompt_tokens", 0),
+        "output_tokens": u.get("completion_tokens", 0),
+        "input_tokens_details": u.get("prompt_tokens_details") or {},
+        "output_tokens_details": u.get("completion_tokens_details") or {},
+    }
+    return {"text": text, "tool_calls": calls, "output": output, "usage": usage, "model": response.get("model")}
+
+
 def _payload(instructions: str, items: list[dict], tools: list[dict]) -> dict:
-    payload = {"model": config.MODEL, "instructions": instructions, "input": items, "tools": tools,
-               "store": False, "include": ["reasoning.encrypted_content"]}
+    payload: dict = {"model": config.MODEL, "instructions": instructions, "input": items, "tools": tools,
+                     "store": False, "include": ["reasoning.encrypted_content"]}
     if config.REASONING_EFFORT:
         payload["reasoning"] = {"effort": config.REASONING_EFFORT}
+    if config.STRUCTURED_OUTPUTS:
+        payload["text"] = {
+            "format": {
+                "type": "json_schema",
+                "name": "extraction",
+                "strict": True,
+                "schema": extraction_json_schema(),
+            }
+        }
     return payload
 
 
-def _cache_path(payload: dict) -> tuple[str, Path]:
+def _chat_messages(instructions: str, items: list[dict]) -> list[dict]:
+    """Convert internal conversation items to standard OpenAI Chat Completions messages."""
+    msgs: list[dict] = [{"role": "system", "content": instructions}]
+    for item in items:
+        if item.get("type") == "function_call_output":
+            msgs.append({"role": "tool", "tool_call_id": item["call_id"], "content": item["output"]})
+        elif "role" in item:
+            msgs.append(item)
+    return msgs
+
+
+def _chat_payload(instructions: str, items: list[dict], tools: list[dict]) -> dict:
+    payload: dict = {"model": config.MODEL, "messages": _chat_messages(instructions, items)}
+    if tools:
+        payload["tools"] = [{"type": "function", "function": {k: v for k, v in t.items() if k != "type"}}
+                            for t in tools]
+    if config.STRUCTURED_OUTPUTS:
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "extraction",
+                "strict": True,
+                "schema": extraction_json_schema(),
+            },
+        }
+    return payload
+
+
+def _cache_path(payload: dict, namespace: str = "responses") -> tuple[str, Path]:
     key = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    return key, config.CACHE / "responses" / key[:2] / f"{key}.json"
+    return key, config.CACHE / namespace / key[:2] / f"{key}.json"
 
 
-def _read_cached(path: Path) -> dict | None:
+def _read_cached(path: Path, summariser=_summarise) -> dict | None:
     """A cached answer, or None. Files are only ever renamed into place whole, so a file that exists is complete."""
     if not path.exists():
         return None
-    return {**_summarise(json.loads(path.read_text())["response"]), "_cache_hit": True, "_elapsed_s": 0.0}
+    return {**summariser(json.loads(path.read_text())["response"]), "_cache_hit": True, "_elapsed_s": 0.0}
 
 
 def _write_whole(path: Path, text: str) -> None:
@@ -183,15 +268,14 @@ def _retry_after(e: Exception) -> float | None:
     return None
 
 
-def _create(payload: dict) -> tuple[dict, dict]:
-    """The API call with retries: (response, {"rate_limit": n, "other": n, "waited_s": seconds})."""
+def _call_with_retries(call_fn: Callable[[], dict]) -> tuple[dict, dict]:
+    """Execute an API call with 429 and transient retries."""
     import openai
 
     retries = {"rate_limit": 0, "other": 0, "waited_s": 0.0}
     while True:
         try:
-            response = _client().responses.create(**payload)
-            return response.model_dump(mode="json", exclude_none=True), retries
+            return call_fn(), retries
         except openai.RateLimitError as e:
             if getattr(e, "code", None) == "insufficient_quota":
                 raise
@@ -210,18 +294,27 @@ def _create(payload: dict) -> tuple[dict, dict]:
         retries["waited_s"] = round(retries["waited_s"] + delay, 1)
 
 
+def _create(payload: dict) -> tuple[dict, dict]:
+    """Responses API call with retries."""
+    return _call_with_retries(lambda: _client().responses.create(**payload).model_dump(mode="json", exclude_none=True))
+
+
+def _create_chat(payload: dict) -> tuple[dict, dict]:
+    """Chat Completions API call with retries (for local vLLM / SGLang / Ollama servers)."""
+    return _call_with_retries(
+        lambda: _client().chat.completions.create(**payload).model_dump(mode="json", exclude_none=True)
+    )
+
+
 def openai_complete(instructions: str, items: list[dict], tools: list[dict]) -> dict:
-    """One call to the OpenAI Responses API, cached on disk by the whole request. (gpt-6.1-terra takes function
-    tools together with reasoning only on this API, not on chat completions.) Nothing is stored at OpenAI: the
-    reasoning comes back encrypted and is sent back with the next call. No response format is forced: the model's
-    own text is what the format check reads."""
+    """One call to the OpenAI Responses API, cached on disk by the whole request."""
     payload = _payload(instructions, items, tools)
-    key, path = _cache_path(payload)
-    cached = _read_cached(path)
+    key, path = _cache_path(payload, "responses")
+    cached = _read_cached(path, _summarise)
     if cached is not None:
         return cached
     with _request_lock(path):
-        cached = _read_cached(path)              # another worker may have fetched it while this one waited
+        cached = _read_cached(path, _summarise)     # another worker may have fetched it while this one waited
         if cached is not None:
             return cached
         t0 = time.monotonic()
@@ -235,6 +328,32 @@ def openai_complete(instructions: str, items: list[dict], tools: list[dict]) -> 
     return {**_summarise(response), "_cache_hit": False, "_elapsed_s": elapsed, "_retries": retries}
 
 
+def chat_completions_complete(instructions: str, items: list[dict], tools: list[dict]) -> dict:
+    """One call to an OpenAI-compatible Chat Completions API (local vLLM/Ollama/SGLang or OpenAI), cached on disk."""
+    payload = _chat_payload(instructions, items, tools)
+    key, path = _cache_path(payload, "chat")
+    cached = _read_cached(path, _summarise_chat)
+    if cached is not None:
+        return cached
+    with _request_lock(path):
+        cached = _read_cached(path, _summarise_chat)
+        if cached is not None:
+            return cached
+        t0 = time.monotonic()
+        response, retries = _create_chat(payload)
+        elapsed = round(time.monotonic() - t0, 2)
+        _write_whole(path, json.dumps({"request_sha256": key,
+                                       "prompt_sha256": hashlib.sha256(instructions.encode()).hexdigest(),
+                                       "elapsed_s": elapsed, "retries": retries,
+                                       "fetched_at": datetime.now(timezone.utc).isoformat(), "response": response},
+                                      ensure_ascii=False))
+    return {**_summarise_chat(response), "_cache_hit": False, "_elapsed_s": elapsed, "_retries": retries}
+
+
+def default_complete() -> Complete:
+    return chat_completions_complete if config.API_MODE == "chat" else openai_complete
+
+
 class NotCached(Exception):
     """`cached_complete` found no cached answer for the request."""
 
@@ -242,8 +361,12 @@ class NotCached(Exception):
 def cached_complete(instructions: str, items: list[dict], tools: list[dict]) -> dict:
     """Like `openai_complete`, but from the cache only: a request that is not cached raises NotCached, so a replay
     of an earlier run can never spend money."""
-    _, path = _cache_path(_payload(instructions, items, tools))
-    cached = _read_cached(path)
+    if config.API_MODE == "chat":
+        _, path = _cache_path(_chat_payload(instructions, items, tools), "chat")
+        cached = _read_cached(path, _summarise_chat)
+    else:
+        _, path = _cache_path(_payload(instructions, items, tools), "responses")
+        cached = _read_cached(path, _summarise)
     if cached is None:
         raise NotCached(path.name)
     return cached
@@ -281,22 +404,59 @@ def name_in(name: str, text: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){body}(?![a-z0-9])", normalize_cased(text).casefold()) is not None
 
 
-def add_checks(extraction: Extraction, sentences: dict[int, str]) -> list[CheckedRelationship]:
-    """Copy the cited sentences into `quote` and check both molecules are named in them. A side counts as named
-    when its molecule name or its state name is there: a mark row names the histone in molecule_b and the mark in
-    state_b ("histone H3" + "H3K9ac"), and the sentence usually writes only the mark. Every row is kept."""
+def _side_present(name: str, state: str, text: str) -> bool:
+    return name_in(name, text) or bool(state and name_in(state, text))
+
+
+def _suggest_sentences(r, sentences: dict[int, str]) -> list[int]:
+    """Local grounding fallback when a citation is unclear: check ±2 neighbor sentences first, else `find_sentence`."""
+    candidates: list[int] = []
+    cited = set(r.sentence_numbers)
+    for n in r.sentence_numbers:
+        for delta in (-2, -1, 1, 2):
+            m = n + delta
+            if m in sentences and m not in cited and m not in candidates:
+                txt = sentences[m]
+                if (_side_present(r.molecule_a, r.state_a, txt)
+                        or _side_present(r.molecule_b, r.state_b, txt)):
+                    candidates.append(m)
+    if not candidates:
+        query = f"{r.molecule_a} {r.molecule_b} {r.state_b}".strip()
+        for num, txt in find_sentence(query, sentences, n=3):
+            if num not in cited and (_side_present(r.molecule_a, r.state_a, txt)
+                                     and _side_present(r.molecule_b, r.state_b, txt)):
+                candidates.append(num)
+    return candidates[:3]
+
+
+def add_checks(extraction: Extraction, sentences: dict[int, str],
+               references: dict[str, dict[str, str]] | None = None) -> list[CheckedRelationship]:
+    """Copy the cited sentences into `quote`, check both molecules are named in them, attach cross-field `qa_flags`,
+    resolve `cited_ref` to PMID/DOI if `references` is provided, and assign evidence `tier`. Every row is kept."""
     out = []
     for r in extraction.relationships:
         missing_numbers = [n for n in r.sentence_numbers if n not in sentences]
         quote = " ".join(sentences[n] for n in r.sentence_numbers if n in sentences)
         missing_names = [f"{name} / {state}" if state else name
                          for name, state in ((r.molecule_a, r.state_a), (r.molecule_b, r.state_b))
-                         if not (name_in(name, quote) or (state and name_in(state, quote)))]
+                         if not _side_present(name, state, quote)]
         problems = ([f"sentence {n} is not in the text" for n in missing_numbers]
                     + [f"{x!r} is not in the cited sentences" for x in missing_names])
-        out.append(CheckedRelationship(**r.model_dump(), quote=quote,
-                                       citation="citation unclear" if problems else "ok",
-                                       citation_note="; ".join(problems)))
+        if problems and sentences:
+            suggested = _suggest_sentences(r, sentences)
+            if suggested:
+                problems.append(f"possible match in sentence(s) {suggested}")
+        cited_pmid, cited_doi = resolve_cited_ref(r.cited_ref, references or {})
+        out.append(CheckedRelationship(
+            **r.model_dump(),
+            quote=quote,
+            citation="citation unclear" if problems else "ok",
+            citation_note="; ".join(problems),
+            qa_flags=qa_flags(r),
+            cited_pmid=cited_pmid,
+            cited_doi=cited_doi,
+            tier=classify_tier(r),
+        ))
     return out
 
 
@@ -326,19 +486,21 @@ def _log_tool_call(path: Path | None, entry: dict) -> None:
 
 
 def extract(paper_id: str, numbered_text: str, complete: Complete | None = None,
-            tool_log: Path | None = config.CACHE / "tool_calls.jsonl", instructions: str | None = None) -> ExtractionRun:
-    """Run the prompt on one numbered text. `complete` is the model call (default: cached OpenAI); tests pass a fake
-    one. `instructions` replaces the prompt file's text (to replay a run made with an earlier prompt). Never raises on
-    a bad answer: the run comes back with status "failed" and the errors."""
-    complete = complete or openai_complete
+            tool_log: Path | None = config.CACHE / "tool_calls.jsonl", instructions: str | None = None,
+            references: dict[str, dict[str, str]] | None = None) -> ExtractionRun:
+    """Run the prompt on one numbered text. `complete` is the model call (default: cached OpenAI/Chat); tests pass a
+    fake one. `instructions` replaces the prompt file's text (to replay a run made with an earlier prompt). Never
+    raises on a bad answer: the run comes back with status "failed" and the errors."""
+    complete = complete or default_complete()
     sentences = parse_numbered(numbered_text)
     run = ExtractionRun(paper_id)
     instructions = prompt() if instructions is None else instructions
+    tools = [FIND_SENTENCE_TOOL] if config.USE_FIND_SENTENCE_TOOL else []
     items: list[dict] = [{"role": "user", "content": numbered_text}]
     attempt = 1
     while True:
         try:
-            answer = complete(instructions, items, [FIND_SENTENCE_TOOL])
+            answer = complete(instructions, items, tools)
         except Exception as e:                      # an API error is a failed run, not a crash
             run.errors.append(f"model call failed: {type(e).__name__}: {e}")
             return run
@@ -372,5 +534,5 @@ def extract(paper_id: str, numbered_text: str, complete: Complete | None = None,
             items.append({"role": "user", "content": RETRY_MESSAGE.format(errors=_errors(e))})
             continue
         run.status = "passed first time" if attempt == 1 else "passed after retry"
-        run.relationships = add_checks(run.result, sentences)
+        run.relationships = add_checks(run.result, sentences, references=references)
         return run

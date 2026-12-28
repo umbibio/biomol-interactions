@@ -44,9 +44,9 @@ Each sentence starts with a number in square brackets, like [3].
 TOOL
 You have one tool: find_sentence(words). Give it a few words from the
 sentence you want to cite. It returns the closest matching sentences
-with their numbers. Before you give sentence_numbers for a
-relationship, use find_sentence to confirm them. Use the numbers the
-tool returns.
+with their numbers. The sentences a row cites must name both of its
+molecules: when the sentence you have in mind does not, call
+find_sentence to find one that does. Use the numbers the tool returns.
 
 WHAT TO LOOK FOR
 1. Gene regulation: a regulator turns a gene up or down.

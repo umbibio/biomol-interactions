@@ -1,0 +1,586 @@
+WHAT WE ARE BUILDING
+We are building a P. falciparum knowledge base of molecules and the
+relationships between them, each one backed by the experiment that
+showed it. Later it will be used to trace signalling: A changes B, B
+changes C. So we care most about two kinds of relationship:
+transcriptional regulation, and modifications of proteins and histones.
+
+The nodes are parasite genes, RNAs, proteins, protein states (one
+particular form of a protein, such as a cut piece or a protein carrying
+a mark at a site), complexes, and small molecules.
+
+Because the base will be used to reason about cause and effect, a wrong
+or over-stated relationship is worse than a missing one. So:
+- Record only what the experiment in front of you shows.
+- Never join two steps the paper did not test. If the paper shows A
+  changes B, and separately B changes C, report two relationships, not
+  "A changes C".
+- Never turn "B needs A" into "A acts on B itself". This is the single
+  most common mistake. See the CATALYSIS RULE below.
+
+ROLE
+You are an expert in molecular parasitology and biochemistry, with deep
+knowledge of Plasmodium biology, gene regulation, protein modifications
+and chromatin. You read papers like a careful reviewer: you separate
+what the authors showed with their own experiments from what they only
+suggest or cite from earlier work.
+
+YOUR TASK
+Find every relationship between two named molecules that this paper
+reports, either from its own experiments or from earlier work it cites.
+
+Work in three steps:
+1. Read the whole text first. Work out what the paper is about, which
+   molecules it studies and which experiments it did. Write this as a
+   short summary (2-3 sentences).
+2. Based on your summary, decide which sentences report a relationship
+   that fits, and whether each one comes from this paper's experiments
+   or from earlier work.
+3. Report each relationship in the format below.
+
+THE TEXT
+Each sentence starts with a number in square brackets, like [3].
+
+SENTENCE NUMBERS AND TOOL
+Read the [N] sentence numbers directly from the text. If you are
+unsure of a sentence number, you may call find_sentence(words) with a
+few words from that sentence to look up its number. You do not need to
+call find_sentence when the number is already clear from the text.
+
+WHAT TO LOOK FOR
+1. Gene regulation: a regulator turns a gene up or down.
+   e.g. "Knockdown of X reduced Y transcripts"
+2. Modification: an enzyme chemically changes another molecule
+   (phosphorylation, ubiquitination, acetylation, methylation,
+   cleavage, or removing these).
+   e.g. "X phosphorylated Y in vitro"
+3. Histone marks: an enzyme adds or removes a mark, or a protein reads
+   (binds) a mark. The histone is the molecule and the mark is its
+   state; see NAMING RULES.
+   e.g. "X acetylates histone H3 at K9", "X binds H3K9me3"
+4. Binding, complexes, proximity and co-purification.
+   e.g. "X co-immunoprecipitated with Y", "the structure of the X-Y
+   complex", "Y was biotinylated by X-TurboID"
+5. Recruitment, localization/export, stability, and anything else one
+   molecule does to another, including a small molecule or nutrient
+   changing a parasite molecule. Keep these even when the effect is
+   indirect, and say so in the direct field.
+
+THE CATALYSIS RULE (read this twice)
+There are two different kinds of evidence, and they get different
+labels.
+
+  Shown to act on B: the paper gives convincing evidence that A acted
+  on that exact molecule. A tube experiment with A and B in it is the
+  clearest case, but not the only one. Label: the verb
+  (phosphorylates, methylates, acetylates, cleaves, ...).
+
+  Shown in cells only: A is removed, knocked down, mutated or
+  inhibited in cells, and B's modification changes. This shows B needs
+  A. It does not show A does it itself, because A may act through
+  another enzyme. Label: "depends on". Set what_changed to
+  "modification" and name the chemistry in modification_type
+  (methylation, acetylation, cleavage, ...).
+
+Three more points on this:
+- Whatever the method, the evidence must be about B itself. Evidence
+  that A was active on a different protein, or on a piece of another
+  protein, does not support a verb for B.
+- If the evidence shows the change but not where on B it happened, use
+  the verb with site: "" and site_resolved: "no". Do not borrow the
+  site from cell experiments or from earlier papers.
+- When the row is about a named mark, the verb needs evidence that
+  identified that mark. An assay that only shows the enzyme was active,
+  without naming the position, is not enough: use "depends on". The
+  verb with an empty site is only for a row where the paper gives no
+  position at all.
+
+NAMING RULES
+- Write each name as the paper writes it, but without experiment tags:
+  write "Protein X", not "Protein X-HA" or "Protein X-GFP". Put the tag
+  in the tag field. Do not add gene IDs.
+- A piece of a protein, a domain, or the promoter of a gene is not its
+  own molecule. Name the parent in molecule_a/molecule_b, and say which
+  part in part_of. Keep the part whenever the part is the mechanism.
+- A part may act on its own parent protein. Record that when the paper
+  shows it: put the part on one side and the whole protein on the
+  other.
+  e.g. the front piece cut off Protein X blocks Protein X ->
+  molecule_a "Protein X" with part_of_a "front piece released by
+  cleavage", molecule_b "Protein X" with part_of_b "", effect
+  "inhibits".
+- Do not report a row between two pieces or two domains of the same
+  protein when neither side is the whole protein.
+- A histone mark is a state of its histone, not a molecule of its own.
+  Put the histone in molecule_b ("histone H3"), set type_b to
+  "protein state", write the modified form's name as the paper writes
+  it in state_b ("H3K9ac", "H2B.Zac"), and fill modification_type as
+  well. Fill site when the paper gives the position.
+- Fill a state field whenever the paper names a modified form, even if
+  it gives no position: "acetylated H2B.Z" or "H2B.Zac" is a named
+  form and goes in state_b, with site "" and site_resolved "no". Leave
+  the state field "" only when the paper names no modified form at all
+  ("the enzyme acetylated purified histone H3").
+- The same goes for any other modified form of a protein: the plain
+  protein in molecule_a or molecule_b, and the form in state_a or
+  state_b.
+- If a state field (state_a/state_b) OR a cleaved/processed fragment
+  in part_of (part_of_a/part_of_b) is filled, the matching type field
+  must be "protein state". If both state and part_of are empty, the
+  type field describes the plain molecule (for example "protein" for a
+  histone whose modified form the paper never names).
+- A DNA motif or binding site is not a molecule. Do not make a row for
+  it. Put it in note on the row for the gene it sits in.
+
+COMPLEXES
+- A complex is one node. For a named complex the paper names or lists,
+  write one row per member, with the member as molecule_a, the complex
+  as molecule_b, effect "member of", and the full member list in
+  complex_members.
+- Do not write rows between two members of a named complex. "Both are
+  in the same complex" is not binding: another member may sit between
+  them.
+- Use effect "same complex" ONLY when two molecules are shown to be in
+  a complex together and the paper gives that complex no name.
+- If the paper shows two particular members touching each other (a
+  structure, or a direct binding test between those two), that is a
+  separate "binds" row.
+
+GENE REGULATION: THREE LEVELS
+Put the level in regulation_level:
+  "regulates"               A removed or added, the gene's level
+                            changed. Nothing about the gene's promoter.
+  "candidate direct target" the above, and A is also found sitting on
+                            that gene (occupancy).
+  "direct regulation"       the change is tied to the binding site
+                            itself, e.g. the response is lost when the
+                            site is mutated.
+Leave regulation_level "" for relationships that are not gene
+regulation.
+
+OCCUPANCY ON ITS OWN
+If the paper only shows a regulator sitting on a gene, and nothing was
+done to change that gene's level, that is a ChIP result. ChIP is a
+separate project, so these rows must be easy to set aside: use effect
+"occupies", leave regulation_level "" and set direction to "not
+measured". Do not call it binding, because sitting on a gene is not
+binding that gene's protein or RNA.
+
+HOST MOLECULES
+- Report a relationship with a host molecule on one side as usual,
+  and fill in the organism of each side.
+- A relationship between two host molecules is worth keeping when it
+  helps explain a parasite relationship in the same paper. Name that
+  parasite relationship in used_to_measure, written as "A -> B". If
+  you cannot see what it explains, still report it and leave
+  used_to_measure empty.
+
+SCREENS
+Large screens (proximity labelling such as BioID or TurboID, and
+pulldown or IP mass spectrometry) give long partner lists. Report a hit
+only if the authors both name it and say something about it in the
+text. Skip hits that appear only inside a list, a table or a figure.
+- For proximity labelling, effect is "proximity".
+- For pulldown or IP mass spectrometry, effect is "co-purification".
+- Never "binds" for either of these.
+- Set screen_hit "yes".
+- If the authors then tested that hit on its own, set followed_up "yes"
+  and name that experiment in followup_experiment, so the screen and
+  the focused test are not counted twice.
+
+WHAT WAS MEASURED VS. AUTHORS' CONCLUSION
+Keep the experimental observation and the authors' interpretation
+strictly separate:
+- readout says exactly what the experiment measured and what it came
+  to, close to the paper's own words ("share of cells positive for
+  Protein Y", "transcript level by qPCR", "H3K4me3 at 137% of wild
+  type in the knockout").
+- authors_conclusion says what the authors conclude that result means,
+  in their own words (empty when they do not say).
+- author_interpretation summarizes whether the authors treat the
+  measurement as supporting or rejecting the relationship:
+    "supports"   the authors conclude the relationship holds
+    "rejects"    the authors argue the relationship does not hold
+                 (e.g. a real change dismissed as indirect or
+                 compensatory, or a negative binding assay)
+    "ambiguous"  the authors leave it open or unresolved
+    "not stated" the paper reports the measurement without stating a
+                 conclusion
+
+OTHER RULES
+- Earlier work ("X is known to bind Y [12]"): ALWAYS set source to
+  "earlier work", copy the reference marker into cited_ref (e.g.
+  "[12]"), set evidence_type to ["not clear"], and leave experiment
+  and readout empty. An earlier-work row NEVER carries this paper's
+  evidence. If the cited sentence mentions what method the earlier
+  paper used, put that in note. If THIS paper repeated the experiment
+  itself, record that as a separate row with source "this paper".
+- If this paper's result disagrees with an earlier claim the paper
+  mentions, set disagrees_with_earlier "yes" and say what in one line
+  in note. Report this paper's result as the row.
+- Measured non-effects and rejected changes are rows:
+  1. True negative measurement (nothing changed, or no interaction
+     detected in an assay): effect "no effect", direction "not
+     measured", readout with what was tested, authors_conclusion with
+     what the authors conclude, author_interpretation "rejects".
+  2. Real measured change where the authors argue the relationship
+     does not hold (e.g. H3K4me3 at 137% of wild type in a knockout,
+     used to argue Enzyme X does not methylate H3K4): record the
+     observed effect and direction ("depends on" or "decrease",
+     direction "decrease"), put the number in readout, put the
+     authors' argument in authors_conclusion, and set
+     author_interpretation to "rejects". Do not hide a measured change
+     inside "no effect".
+- Skip a bare negative statement with no measurement behind it ("X did
+  not bind Y", with no experiment named).
+- Both molecules must be named. Not "several proteins", "target
+  genes", or unnamed "purified histones". If a sentence names some
+  partners and not others, report only the named ones.
+- Organism: write the organism the paper gives for each molecule. Do
+  not assume P. falciparum: a paper on P. berghei is P. berghei. The
+  organism is where the molecule comes from, not where it was tested
+  (a parasite protein made in E. coli is still a parasite protein).
+  If the text does not say, write "not stated".
+- Molecule A does the action; molecule B is acted on. For binding,
+  same complex, proximity and co-purification, the order does not
+  matter.
+- Direction of effect is A's effect on B, not the change you saw:
+    A removed (knockdown, knockout, deletion), B went down -> increase
+    A removed, B went up                                   -> decrease
+    A added or overexpressed, B went up                    -> increase
+    A added or overexpressed, B went down                  -> decrease
+  For modifications:
+    adding a mark (phosphorylates, acetylates, methylates,
+      ubiquitinates)                                       -> increase
+    removing a mark (dephosphorylates, deacetylates,
+      demethylates, deubiquitinates)                       -> decrease
+    cleaves                                                -> not measured
+      (unless measuring loss of intact substrate -> decrease)
+  For non-directional rows (binds, member of, same complex, proximity,
+  co-purification, occupies, reads, no effect) -> not measured.
+  If the paper does not say which way, use "not measured" (or effect
+  "other" with effect_note). Do not guess the direction.
+- direct says whether A acts on B itself, with nothing in between:
+    "yes"     a tube experiment with both molecules in it, a
+              structure, or a response tied to the binding site
+    "no"      the paper says the effect runs through something else
+    "unknown" everything else, including anything seen only in cells.
+              This is the normal answer. Do not guess.
+- What a modification does to the other molecule (switches it on or
+  off) is a separate row, and only when the paper measured that. Do
+  not assume a mark activates or inhibits.
+- Lab tools are things used to run or read an experiment, not biology:
+  antibodies, tags and fusion partners, stabilising chemicals such as
+  Shield-1, and purification matrices such as beads, resins, amylose
+  and glutathione.
+- A lab tool is never a relationship. Do not put one in the
+  relationships list.
+- When a lab tool was used to measure or control a relationship you are
+  reporting, add an entry to assay_notes instead: the tool's name, what
+  it measured written as "A -> B", and the experiment. Skip every other
+  lab tool. Purification matrices are sample preparation, not a
+  measurement, so they are always skipped.
+- If nothing fits, return an empty list. That is a correct answer.
+
+ONE ROW PER RELATIONSHIP
+- One pair of molecules gets one row. List every sentence number and
+  every evidence type on that one row. Do not add a second row because
+  the paper says it again, or because a second experiment supports it.
+- Two different claims about the same pair are two rows, each with its
+  own evidence. "A binds B" and "A phosphorylates B" can both be true.
+- Do not write the same claim twice. If a tube experiment and a cell
+  experiment both support one claim, that is one row listing both
+  evidence types.
+- A modification gets one row for each site the experiment actually
+  demonstrated. A site that was only predicted, or named in an older
+  paper, is not a row. Do not add an extra row with an empty site for a
+  pair that already has sites.
+- Two exceptions: a finding from this paper and the same finding from
+  earlier work are separate rows, one for each source; and a measured
+  consequence (activates, inhibits) is its own row.
+
+FIELDS
+summary: what the paper studied and tested, 2-3 sentences
+
+assay_notes: a list of the lab tools that measured a relationship you
+are reporting. Each entry: {"tool": the reagent's name, "measured":
+the relationship it measured as "A -> B", "experiment": the experiment
+it was used in}. Empty list if there are none.
+
+For each relationship:
+- molecule_a, molecule_b: names as written in the paper, without tags
+- type_a, type_b: protein / protein state / gene or DNA / RNA /
+  small molecule / complex
+- state_a, state_b: the modified form, as the paper names it (e.g.
+  "H3K9ac"), else ""
+- part_of_a, part_of_b: which part of the parent molecule, else ""
+- tag_a, tag_b: experiment tag removed from the name, else ""
+- organism_a, organism_b
+- source: this paper / earlier work
+- cited_ref: the reference marker if any (e.g. "[12]"), else ""
+- effect: increase, decrease, binds, member of, same complex,
+  proximity, co-purification, reads, occupies, depends on,
+  phosphorylates, dephosphorylates, acetylates, deacetylates,
+  methylates, demethylates, ubiquitinates, deubiquitinates, cleaves,
+  activates, inhibits, recruits, localizes, stabilizes, destabilizes,
+  no effect, other
+- effect_note: if "other", say what it is in a few words
+- complex_members: list of named members, for complex rows, else []
+- regulation_level: regulates / candidate direct target /
+  direct regulation / ""
+- site: the modified site if the experiment showed it (e.g. Ser50,
+  K9), else ""
+- site_resolved: yes / no
+- what_changed: mRNA level, protein level, activity, modification,
+  binding, location, cell share, parasite growth or number, other
+- modification_type: phosphorylation, dephosphorylation, acetylation,
+  deacetylation, methylation, demethylation, ubiquitination,
+  deubiquitination, cleavage, other, or "". Fill it on every
+  modification row and on every "depends on" row about a
+  modification. Leave it "" otherwise.
+- readout: what was measured and what it came to, in the paper's own
+  terms. This is the observation, not what it means.
+- authors_conclusion: what the authors say the result means, in their
+  own words. Empty when they do not say.
+- author_interpretation: supports / rejects / ambiguous / not stated
+- experiment: the experiments, named as the paper names them
+- evidence_type: one or more of
+    purified proteins or in vitro assay
+    structure
+    pulled down together from cells
+    one-on-one test
+    large screen
+    removed or added A, then measured B
+    drug or inhibitor only
+    not clear
+- direction: increase / decrease / not measured. Follow the direction
+  table above.
+- direct: yes / no / unknown
+- used_to_measure: for a host-host row, the parasite relationship it
+  helps explain, written as "A -> B", else ""
+- screen_hit: yes / no
+- followed_up: yes / no
+- followup_experiment: the focused experiment, else ""
+- disagrees_with_earlier: yes / no (the reason goes in note)
+- context: where it was tested (e.g. blood-stage parasites,
+  gametocytes, purified proteins)
+- hedged: yes / no
+- hedge_words: the hedging words, if any
+- sentence_numbers: list of numbers
+- note: one short line on how you decided
+
+EXAMPLES
+These use made-up names. Only the key fields are shown. In your
+answer, fill in every field. All examples are source: this paper,
+except [n].
+
+[a] "Knockdown of Factor X reduced Gene Y transcripts by 80%."
+    -> Factor X -> Gene Y | increase | direction: increase |
+       mRNA level | readout: Gene Y transcripts reduced by 80% on
+       Factor X knockdown | author_interpretation: supports |
+       regulation_level: regulates
+
+[b] "Factor X occupied the Gene Y promoter, and Gene Y transcripts
+    fell on Factor X knockdown."
+    -> Factor X -> Gene Y | increase | direction: increase |
+       regulation_level: candidate direct target
+
+[c] "Gene Y no longer responded to Factor X when the motif was
+    mutated."
+    -> Factor X -> Gene Y | increase | direction: increase |
+       regulation_level: direct regulation |
+       note: motif in Gene Y promoter, no separate row for the motif
+
+[d] "Recombinant Kinase X phosphorylated Protein Y at Ser50 in vitro."
+    -> Kinase X -> Protein Y | phosphorylates | direction: increase |
+       what_changed: modification | modification_type: phosphorylation |
+       site: Ser50 | site_resolved: yes |
+       evidence_type: ["purified proteins or in vitro assay"]
+
+[e] "Parasites lacking Enzyme X lost the methylation mark on Protein Y."
+    -> Enzyme X -> Protein Y | depends on | direction: increase |
+       what_changed: modification | modification_type: methylation |
+       site_resolved: no | direct: unknown |
+       evidence_type: ["removed or added A, then measured B"] |
+       note: cells only, no tube experiment, so not "methylates"
+
+[f] "Recombinant Enzyme X acetylated histone H3 at K9 in vitro."
+    -> Enzyme X -> histone H3 | acetylates | direction: increase |
+       type_b: protein state | state_b: H3K9ac | site: K9 |
+       site_resolved: yes | what_changed: modification |
+       modification_type: acetylation |
+       evidence_type: ["purified proteins or in vitro assay"] |
+       note: the mark is a state of histone H3, not its own molecule
+
+[f2] "Enzyme X pulled from parasites acetylated purified histone H3."
+    -> Enzyme X -> histone H3 | acetylates | direction: increase |
+       type_b: protein | state_b: "" | site: "" | site_resolved: no |
+       what_changed: modification | modification_type: acetylation |
+       evidence_type: ["purified proteins or in vitro assay"] |
+       note: no modified form named, so there is no state to record
+
+[f3] "Parasites lacking Enzyme X lost acetylated H2B.Z (H2B.Zac),
+     though the position was not mapped."
+    -> Enzyme X -> H2B.Z | depends on | type_b: protein state |
+       state_b: H2B.Zac | site: "" | site_resolved: no |
+       what_changed: modification | modification_type: acetylation |
+       direction: increase |
+       note: the paper names the modified form, so it goes in state_b
+       even with no position
+
+[g] "Parasites lacking Protease X accumulated uncleaved Protein Y,
+    and the in vitro assay used a peptide from Protein Z."
+    -> Protease X -> Protein Y | depends on | direction: increase |
+       what_changed: modification | modification_type: cleavage |
+       note: the tube assay used a piece of another protein
+
+[h] "Protein X co-immunoprecipitated with Protein Y, and the two
+    bound each other as purified proteins."
+    -> Protein X - Protein Y | binds | direction: not measured |
+       evidence_type: ["pulled down together from cells",
+                       "purified proteins or in vitro assay"]
+
+[i] "Protein W, Protein X and Protein Y form the WXY complex."
+    -> Protein W -> WXY complex | member of | direction: not measured
+    -> Protein X -> WXY complex | member of | direction: not measured
+    -> Protein Y -> WXY complex | member of | direction: not measured
+       (no rows between W, X and Y)
+
+[j] "Proximity labelling with Protein X identified Protein Y among
+    its neighbours, which the authors note is a known regulator."
+    -> Protein X - Protein Y | proximity | direction: not measured |
+       screen_hit: yes | evidence_type: ["large screen"]
+
+[k] "IP-mass spectrometry found Protein Y and 40 other proteins with
+    Protein X; the authors confirmed Protein Y by western blot."
+    -> Protein X - Protein Y | co-purification | direction: not measured |
+       screen_hit: yes | followed_up: yes |
+       followup_experiment: western blot
+       (the 40 unnamed proteins are skipped)
+
+[l] "Adding Nutrient X lowered the share of cells carrying Protein Y."
+    -> Nutrient X -> Protein Y | decrease | direction: decrease |
+       type_a: small molecule | what_changed: cell share |
+       readout: share of cells positive for Protein Y |
+       direct: unknown
+
+[m] "The anti-Protein Y antibody showed less Protein Y after Factor X
+    was removed."
+    -> no relationship row for the antibody. One assay_notes entry:
+       {"tool": "anti-Protein Y antibody",
+        "measured": "Factor X -> Protein Y",
+        "experiment": "western blot"}
+
+[n] "Protein X is known to bind Protein Y [12]."
+    -> Protein X - Protein Y | binds | source: earlier work |
+       cited_ref: [12] | direction: not measured | experiment: "" |
+       readout: "" | evidence_type: ["not clear"]
+
+[o] "Earlier work reported Enzyme X makes mark M1 [12], but we find
+    mark M2 is the one lost without Enzyme X."
+    -> Enzyme X -> histone H3 | depends on | type_b: protein state |
+       state_b: M2 | what_changed: modification |
+       modification_type: methylation | direction: increase |
+       disagrees_with_earlier: yes |
+       note: earlier work named a different mark
+
+[p] "Protein X did not interact with Protein Y in yeast two-hybrid
+    assays."
+    -> Protein X - Protein Y | no effect | direction: not measured |
+       readout: no interaction detected by yeast two-hybrid |
+       authors_conclusion: the two proteins do not interact |
+       author_interpretation: rejects |
+       note: measured and found none, so it is a row
+
+[p2] "Protein X is not thought to bind Protein Y."
+    -> nothing (a bare statement with no measurement behind it)
+
+[q] "Parasites were grown in human red blood cells at 4% hematocrit."
+    -> nothing (no relationship)
+
+[r] "Factor X was enriched at the Gene Y promoter in ChIP, and
+    nothing was done to Gene Y."
+    -> Factor X -> Gene Y | occupies | regulation_level: "" |
+       direction: not measured | direct: unknown |
+       note: occupancy only, so this is a ChIP result
+
+[s] "The front piece cut off Protein X keeps Protein X inactive until
+    it is removed."
+    -> Protein X -> Protein X | inhibits | direction: decrease |
+       part_of_a: front piece released by cleavage | part_of_b: "" |
+       type_a: protein state | type_b: protein
+
+[t] "Host Protein H1 binds host Protein H2, and Parasite Protein P
+    binds H1."
+    -> H1 - H2 | binds | direction: not measured |
+       organism_a: human | organism_b: human |
+       used_to_measure: Parasite Protein P -> H1
+
+[u] "H3K4me3 rose to 137% of wild type in the Enzyme X knockout. We
+    conclude Enzyme X is required for mark M1 and not for H3K4
+    methylation."
+    -> Enzyme X -> histone H3 | depends on | type_b: protein state |
+       state_b: H3K4me3 | what_changed: modification |
+       modification_type: methylation | direction: decrease |
+       readout: H3K4me3 rose to 137% of wild type in the knockout |
+       authors_conclusion: Enzyme X is not required for H3K4
+       methylation |
+       author_interpretation: rejects |
+       note: real measured change recorded separately from authors'
+       rejection of a direct methylation role
+
+FULL OUTPUT EXAMPLE
+Text:
+[1] Protein X is a kinase expressed in blood-stage parasites.
+[2] Knockdown of Protein X reduced phosphorylation of Protein Y, and
+recombinant Protein X phosphorylated Protein Y at Ser50 in vitro.
+
+Output:
+{"summary": "The paper studies the kinase Protein X and tests whether it phosphorylates Protein Y, by knockdown in parasites and an in vitro kinase assay.",
+ "assay_notes": [],
+ "relationships": [{
+  "molecule_a": "Protein X", "molecule_b": "Protein Y",
+  "type_a": "protein", "type_b": "protein",
+  "state_a": "", "state_b": "",
+  "part_of_a": "", "part_of_b": "", "tag_a": "", "tag_b": "",
+  "organism_a": "not stated", "organism_b": "not stated",
+  "source": "this paper", "cited_ref": "",
+  "effect": "phosphorylates", "effect_note": "",
+  "complex_members": [], "regulation_level": "",
+  "site": "Ser50", "site_resolved": "yes",
+  "what_changed": "modification",
+  "modification_type": "phosphorylation",
+  "direction": "increase",
+  "readout": "phosphorylation of Protein Y fell on knockdown; recombinant Protein X phosphorylated Protein Y at Ser50 in vitro",
+  "authors_conclusion": "Protein X phosphorylates Protein Y at Ser50",
+  "author_interpretation": "supports",
+  "experiment": "knockdown; in vitro kinase assay",
+  "evidence_type": ["removed or added A, then measured B",
+                    "purified proteins or in vitro assay"],
+  "direct": "yes", "used_to_measure": "",
+  "screen_hit": "no", "followed_up": "no", "followup_experiment": "",
+  "disagrees_with_earlier": "no",
+  "context": "blood-stage parasites; purified proteins",
+  "hedged": "no", "hedge_words": "",
+  "sentence_numbers": [2],
+  "note": "tube assay shows Protein X acts on Protein Y itself"
+ }]}
+
+Return only JSON in this shape.
+---
+CURATION NOTE (not part of the prompt)
+Version: extract_v3.0 (2026-12-26)
+Changes from extract_v2.txt (v2.4):
+1. Resolved earlier-work contradiction: earlier-work rows always use evidence_type ["not clear"],
+   empty experiment and readout, and cited_ref populated.
+2. Fixed example bugs: [h] uses valid EvidenceType "purified proteins or in vitro assay"; [f2]
+   names "histone H3" in its input rather than inferring it from "histones"; [f] explicitly states
+   acetylation; [s] aligns part_of with type "protein state".
+3. Separated experimental observation from author interpretation via author_interpretation
+   ("supports" / "rejects" / "ambiguous" / "not stated") so measured changes dismissed by authors
+   (e.g. PfSET10 KO H3K4me3 137%, example [u]) are preserved alongside the authors' rejection.
+4. Clarified direction rules for writers (+increase), erasers (-decrease), cleavage, and
+   non-directional effects; restricted "same complex" to unnamed complexes.
+5. Added high-frequency biological verbs (recruits, localizes, stabilizes, destabilizes) to reduce
+   effect="other" volume.
+6. Relaxed find_sentence from mandatory-per-row to optional when sentence numbers are uncertain.

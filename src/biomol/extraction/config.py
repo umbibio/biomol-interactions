@@ -1,9 +1,9 @@
 """The one place the extraction model is set. Change `MODEL` (or set LLM_EXTRACT_MODEL in .env) to swap it.
 
-The call uses OpenAI's Responses API (`extract.openai_complete`), with nothing stored at OpenAI and the
-encrypted reasoning sent back each turn. A local server (LLM_BASE_URL) must support that API and that
-option; this has not been tried. Set LLM_EXTRACT_REASONING_EFFORT to empty for a model that takes no
-reasoning effort.
+By default, calls use OpenAI's Responses API (`extract.openai_complete`), with nothing stored at OpenAI and the
+encrypted reasoning sent back each turn. Set `LLM_API_MODE=chat` to use the Chat Completions API instead
+(`extract.chat_completions_complete`), which works with local OpenAI-compatible servers (vLLM, SGLang, Ollama) via
+`LLM_BASE_URL`. Set `LLM_EXTRACT_REASONING_EFFORT` to empty for a model that takes no reasoning effort.
 """
 from __future__ import annotations
 
@@ -18,21 +18,21 @@ load_dotenv(ROOT / ".env")
 MODEL = os.environ.get("LLM_EXTRACT_MODEL") or "gpt-6.1-terra"
 REASONING_EFFORT = os.environ.get("LLM_EXTRACT_REASONING_EFFORT", "low") or None
 BASE_URL = os.environ.get("LLM_BASE_URL") or None
+API_MODE = (os.environ.get("LLM_API_MODE") or "responses").strip().lower()   # "responses" | "chat"
+STRUCTURED_OUTPUTS = os.environ.get("LLM_STRUCTURED_OUTPUTS", "0").strip().lower() not in ("0", "false", "no")
+# Off by default: a schema in the payload is part of the cache key, so turning it on puts every answer
+# cached before it out of reach. Set LLM_STRUCTURED_OUTPUTS=1 to send one.
+USE_FIND_SENTENCE_TOOL = os.environ.get("LLM_USE_FIND_SENTENCE_TOOL", "1").strip().lower() not in ("0", "false", "no")
 
-PROMPT_VERSION = "v2"        # v1 and v1b are deleted; a stage sets its own version in `use_settings`
+PROMPT_VERSION = os.environ.get("LLM_EXTRACT_PROMPT_VERSION") or "v2"
+# v3 (prompts/extract_v3.txt) is kept as an archive: it was measured on 2026-12-26 and is not what runs.
 PROMPT_PATH = Path(__file__).with_name("prompts") / f"extract_{PROMPT_VERSION}.txt"
 MAX_TOOL_CALLS = 20          # per test; going past it is recorded as a failure
 
 # Raw model answers, tool-call log and fetched paper text. Git-ignored: it holds paper text.
 CACHE = ROOT / ".cache" / "extraction"
 
-# USD per 1M tokens, standard tier, short context. gpt-6.1-terra: OpenAI's announcement
-# (https://openai.com/index/introducing-gpt-6-1-terra/), read 2026-11-23. gpt-6.2-sol: its model page
-# (https://developers.openai.com/api/docs/models/gpt-6.2-sol) and the pricing page, read 2026-11-25; short context is
-# up to 272K input tokens (above that the rates rise; not modelled here). The others: from
-# https://developers.openai.com/api/docs/pricing, read 2026-11-08. Reasoning tokens are billed as output.
-# Cache writes: where a price is listed, tokens written to the prompt cache (usage `cache_write_tokens`, part of
-# input_tokens) are charged at it; otherwise they are charged as plain input.
+# USD per 1M tokens, standard tier, short context.
 # A model not listed here (a local one) is reported with cost "unknown".
 PRICES = {
     "gpt-6.1-terra": {"input": 1.00, "cached_input": 0.05, "output": 5.00},

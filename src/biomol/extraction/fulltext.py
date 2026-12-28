@@ -1,16 +1,18 @@
 """A full paper as numbered text: open-access JATS XML from Europe PMC (or PubMed Central) to one run of numbered
-sentences with section header lines.
+sentences with section header lines, plus a parsed reference map (`paper.references`) for resolving earlier-work
+citations to PMIDs/DOIs.
 
     xml = fetch_xml("PMC8390444")               # cached under .cache/extraction/fulltext/ (git-ignored)
     paper = numbered_paper(xml)
     paper.text          # "## Title\\n[1] ...\\n## Abstract\\n[2] ...\\n## Results\\n### <subsection>\\n[40] ..."
     paper.section_of    # {1: "Title", 2: "Abstract", ..., 40: "Results", ..., 300: "Figure legend"}
+    paper.references    # {"1": {"label": "1", "pmid": "...", "doi": "...", "title": "...", "year": "..."}}
 
 Kept: title, abstract(s), the main text (every body section, Methods included) and figure legends, which go
-last under "## Figure legends". Dropped: the reference list, acknowledgements, funding, author contributions,
-competing interests, data availability, supplementary material, contributor information, ethics and consent
-statements, footnotes, abbreviation lists, tables and formulas. Header lines are not
-sentences: they carry no number and cannot be cited. Numbers run from start to end without a break.
+last under "## Figure legends". When `include_tables=True`, table captions and compact tables (<= 25 rows) are also
+included under "## Tables". Dropped from `paper.text`: the reference list (parsed separately into `paper.references`),
+acknowledgements, funding, author contributions, competing interests, data availability, supplementary material,
+contributor information, ethics and consent statements, footnotes, abbreviation lists, and formulas.
 """
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ DROP_SECTION = re.compile(r"acknowledg|funding|financial support|author.{0,3}con
                           r"informed consent|ethics statement|footnotes|abbreviations|online content", re.I)
 _SKIP = {"fig", "fig-group", "table-wrap", "table-wrap-group", "ref-list", "supplementary-material", "disp-formula",
          "title", "label"}
+MAX_INLINE_TABLE_ROWS = 25
 
 
 def fetch_xml(pmcid: str) -> bytes:
@@ -77,6 +80,7 @@ class Paper:
     lines: list[str] = field(default_factory=list)
     section_of: dict[int, str] = field(default_factory=dict)
     dropped_sections: list[str] = field(default_factory=list)
+    references: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def text(self) -> str:
@@ -131,12 +135,95 @@ def _section(paper: Paper, sec: ET.Element, label: str, depth: int) -> None:
         _section(paper, sub, label, depth + 1)
 
 
-def numbered_paper(xml: bytes) -> Paper:
+def _parse_references(article: ET.Element) -> dict[str, dict[str, str]]:
+    """Parse `<ref-list>/<ref>` elements into a lookup dict keyed by label, 1-based index, and XML id."""
+    refs: dict[str, dict[str, str]] = {}
+    for idx, ref in enumerate(article.iter("ref"), 1):
+        label = _text(ref.find("label")).rstrip(".")
+        ref_id = (ref.get("id") or "").strip()
+        pmid = ""
+        doi = ""
+        pmcid = ""
+        for pid in ref.iter("pub-id"):
+            ptype = (pid.get("pub-id-type") or "").lower()
+            val = _text(pid)
+            if ptype == "pmid" and not pmid:
+                pmid = val
+            elif ptype == "doi" and not doi:
+                doi = val
+            elif ptype == "pmcid" and not pmcid:
+                pmcid = val
+        title = _text(ref.find(".//article-title"))
+        year = _text(ref.find(".//year"))
+        citation = _text(ref.find("mixed-citation") or ref.find("element-citation") or ref)
+        entry = {
+            "label": label or str(idx),
+            "ref_id": ref_id,
+            "pmid": pmid,
+            "doi": doi,
+            "pmcid": pmcid,
+            "title": title,
+            "year": year,
+            "citation": citation,
+        }
+        for k in (entry["label"], str(idx), ref_id):
+            if k:
+                refs.setdefault(k, entry)
+    return refs
+
+
+def resolve_cited_ref(cited_ref: str, references: dict[str, dict[str, str]]) -> tuple[str, str]:
+    """Resolve a cited_ref string like '[12]' or '[12, 14]' against `paper.references`.
+    Returns `(pmids_joined, dois_joined)` (empty strings if unresolved)."""
+    if not cited_ref or not references:
+        return "", ""
+    pmids: list[str] = []
+    dois: list[str] = []
+    # Match exact ref_id first, then numeric reference markers inside brackets/commas.
+    tokens = [cited_ref.strip()] + re.findall(r"\d+", cited_ref)
+    seen: set[str] = set()
+    for tok in tokens:
+        entry = references.get(tok)
+        if not entry:
+            continue
+        key = entry.get("label") or tok
+        if key in seen:
+            continue
+        seen.add(key)
+        if entry.get("pmid"):
+            pmids.append(entry["pmid"])
+        if entry.get("doi"):
+            dois.append(entry["doi"])
+    return "; ".join(dict.fromkeys(pmids)), "; ".join(dict.fromkeys(dois))
+
+
+def _table_lines(tw: ET.Element) -> list[str]:
+    """Extract caption and compact table rows (<= MAX_INLINE_TABLE_ROWS) as readable text lines."""
+    lines: list[str] = []
+    cap = tw.find("caption")
+    if cap is not None:
+        title = _text(cap.find("title"))
+        if title:
+            lines.append(title)
+        for p in cap.findall("p"):
+            t = _text(p)
+            if t:
+                lines.append(t)
+    rows = list(tw.iter("tr"))
+    if 0 < len(rows) <= MAX_INLINE_TABLE_ROWS:
+        for tr in rows:
+            cells = [_text(c) for c in tr if c.tag in ("th", "td")]
+            if any(cells):
+                lines.append(" | ".join(cells))
+    return lines
+
+
+def numbered_paper(xml: bytes, include_tables: bool = False) -> Paper:
     root = ET.fromstring(xml)
     article = root if root.tag == "article" else root.find(".//article")
     if article is None:
         raise ValueError("no <article> in the XML")
-    paper = Paper()
+    paper = Paper(references=_parse_references(article))
     meta = article.find("front/article-meta")
     paper.header("## Title")
     paper.add(_text(meta.find("title-group/article-title")) if meta is not None else "", "Title")
@@ -168,4 +255,12 @@ def numbered_paper(xml: bytes) -> Paper:
                     paper.add(title, "Figure legend")
                 for p in cap.findall("p"):
                     paper.add(_text(p), "Figure legend")
+    if include_tables:
+        tables = list(article.iter("table-wrap"))
+        if tables:
+            paper.header("## Tables")
+            for tw in tables:
+                paper.header(f"### {_text(tw.find('label')) or 'Table'}")
+                for line in _table_lines(tw):
+                    paper.add(line, "Table")
     return paper

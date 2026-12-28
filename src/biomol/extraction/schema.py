@@ -1,22 +1,13 @@
-"""The answer format of extraction prompt v2 (the FIELDS section of `prompts/extract_v2.txt`), as Pydantic models.
+"""The answer format of extraction prompts v2 and v3 (`prompts/extract_v2.txt`, `extract_v3.txt`), as Pydantic models.
 
-The check is strict: every field must be present, no other field is allowed, fixed-value fields accept only the
-listed values written exactly, and nothing is converted ("2" is not a sentence number, "Yes" is not "yes"). A
-failed check is sent back to the model once (`extract.py`); it is never fixed in code.
+The check is strict: every field must be present (except `author_interpretation`, which defaults to `"not stated"` so
+v2.4 answers continue to validate), no other field is allowed, fixed-value fields accept only the listed values written
+exactly, and nothing is converted ("2" is not a sentence number, "Yes" is not "yes"). A failed check is sent back to
+the model once (`extract.py`); it is never fixed in code.
 
-This replaced the v1 format (prompts v1 and v1b): answers cached from those runs no longer pass this check, so the
-trial and stage-2 runs can no longer be revalidated (they reproduce only at commit 8dd5a28, where their code and
-prompts still exist; both modules were deleted once their prompts went).
-
-The prompt's December edit (v2.1) changes this format again: `state_a`/`state_b` (a mark or other modified form is
-a state of its molecule, not a molecule of its own), `direction`, and a top-level `assay_notes` list are new, and
-"histone mark" and "lab tool" are gone from the molecule types (a lab tool is never a relationship). Answers cached
-from stage 3 runs 1 and 2 therefore no longer pass this check either (they reproduce at commits a15f989 and 9ad029e).
-
-The 2026-12-22 edit (v2.4) changes it once more: `authors_conclusion` (what the authors say the result means, kept
-apart from `readout`, which holds what was measured) is a new required field, and `no effect` is a new effect, for
-a measured non-effect. The v2.2 and v2.3 runs therefore no longer replay either (they reproduce at commits d663cc1
-and e9208df).
+Cross-field consistency issues (e.g. a filled `state` without `type == "protein state"`, or an earlier-work row carrying
+this paper's experiment) are recorded non-destructively by `qa_flags()` on `CheckedRelationship`: code flags facts and
+never drops or alters a row.
 """
 from __future__ import annotations
 
@@ -29,7 +20,8 @@ Source = Literal["this paper", "earlier work"]
 Effect = Literal["increase", "decrease", "binds", "member of", "same complex", "proximity", "co-purification",
                  "reads", "occupies", "depends on", "phosphorylates", "dephosphorylates", "acetylates",
                  "deacetylates", "methylates", "demethylates", "ubiquitinates", "deubiquitinates", "cleaves",
-                 "activates", "inhibits", "no effect", "other"]
+                 "activates", "inhibits", "recruits", "localizes", "stabilizes", "destabilizes",
+                 "no effect", "other"]
 RegulationLevel = Literal["regulates", "candidate direct target", "direct regulation", ""]
 WhatChanged = Literal["mRNA level", "protein level", "activity", "modification", "binding", "location",
                       "cell share", "parasite growth or number", "other"]
@@ -38,9 +30,18 @@ EvidenceType = Literal["purified proteins or in vitro assay", "structure", "pull
                        "drug or inhibitor only", "not clear"]
 ModificationType = Literal["phosphorylation", "dephosphorylation", "acetylation", "deacetylation", "methylation",
                            "demethylation", "ubiquitination", "deubiquitination", "cleavage", "other", ""]
+AuthorInterpretation = Literal["supports", "rejects", "ambiguous", "not stated"]
 Direct = Literal["yes", "no", "unknown"]
 Direction = Literal["increase", "decrease", "not measured"]
 YesNo = Literal["yes", "no"]
+
+MODIFICATION_EFFECTS = frozenset({
+    "phosphorylates", "dephosphorylates", "acetylates", "deacetylates",
+    "methylates", "demethylates", "ubiquitinates", "deubiquitinates", "cleaves",
+})
+NON_DIRECTIONAL_EFFECTS = frozenset({
+    "binds", "member of", "same complex", "proximity", "co-purification", "occupies", "reads",
+})
 
 
 class AssayNote(BaseModel):
@@ -79,6 +80,7 @@ class Relationship(BaseModel):
     modification_type: ModificationType
     readout: str
     authors_conclusion: str
+    author_interpretation: AuthorInterpretation = "not stated"
     experiment: str
     evidence_type: list[EvidenceType] = Field(min_length=1)
     direction: Direction
@@ -111,6 +113,34 @@ class Relationship(BaseModel):
         return self
 
 
+def qa_flags(r: Relationship) -> list[str]:
+    """Deterministic cross-field consistency checks. Returns human-readable flags without altering the row."""
+    flags: list[str] = []
+    if (r.state_a or r.part_of_a) and r.type_a != "protein state":
+        flags.append('state_a/part_of_a set but type_a is not "protein state"')
+    if (r.state_b or r.part_of_b) and r.type_b != "protein state":
+        flags.append('state_b/part_of_b set but type_b is not "protein state"')
+    if r.source == "earlier work":
+        if r.evidence_type != ["not clear"]:
+            flags.append('earlier work should have evidence_type ["not clear"]')
+        if r.experiment.strip() or r.readout.strip():
+            flags.append("earlier work should leave experiment and readout empty")
+        if not r.cited_ref.strip():
+            flags.append("earlier work missing cited_ref")
+    if r.effect in MODIFICATION_EFFECTS:
+        if not r.modification_type:
+            flags.append(f'effect "{r.effect}" missing modification_type')
+        if r.what_changed != "modification":
+            flags.append(f'effect "{r.effect}" has what_changed="{r.what_changed}" instead of "modification"')
+    if r.effect in NON_DIRECTIONAL_EFFECTS and r.direction != "not measured":
+        flags.append(f'non-directional effect "{r.effect}" has direction="{r.direction}"')
+    if r.site_resolved == "yes" and not r.site.strip():
+        flags.append('site_resolved is "yes" but site is empty')
+    if r.screen_hit == "no" and (r.followed_up == "yes" or r.followup_experiment.strip()):
+        flags.append('screen_hit is "no" but followed_up/followup_experiment is set')
+    return flags
+
+
 class Extraction(BaseModel):
     """The model's whole answer."""
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -121,8 +151,14 @@ class Extraction(BaseModel):
 
 
 class CheckedRelationship(Relationship):
-    """A relationship after the code checks: the cited sentences copied in, and whether both names are in them.
-    The checks only add fields; they never remove a row."""
+    """A relationship after the code checks: the cited sentences copied in, citation check, cross-field QA flags,
+    optional reference resolution, evidence tier, and linked gene IDs. Checks only add fields; never remove a row."""
     quote: str
     citation: Literal["ok", "citation unclear"]
     citation_note: str
+    qa_flags: list[str] = Field(default_factory=list)
+    cited_pmid: str = ""
+    cited_doi: str = ""
+    tier: str = ""
+    gene_ids_a: list[str] = Field(default_factory=list)
+    gene_ids_b: list[str] = Field(default_factory=list)

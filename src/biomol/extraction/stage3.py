@@ -47,6 +47,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -54,11 +55,14 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from . import config
+from . import config, judging
+from .export_kb import export_bayesian_kb
 from .extract import ExtractionRun, cached_complete, extract, prompt, prompt_sha256, sent_part
 from .fulltext import Paper, numbered_paper
+from .link import link_relationships
 from .names import candidates, matching_pairs, name_key, organism, row_keys, sites
 from .schema import Relationship
+from .tier import classify_tier
 
 PROMPT_VERSION = "v2"
 REASONING_EFFORT = "medium"
@@ -68,7 +72,7 @@ ROWS = config.ROOT / "review" / "pf_batch03_interactions.csv"
 DOWNLOADS = config.ROOT / ".cache" / "downloads" / "pf_batch03"
 SHEET_DIR = config.ROOT / "review"
 WHAT = "batch3"            # file names are <date>_<what>_<model>.xlsx; the provenance is in the sheet's "run" tab
-PROMPT_FILE = "src/biomol/extraction/prompts/extract_v2.txt"
+PROMPT_FILE = f"src/biomol/extraction/prompts/extract_{PROMPT_VERSION}.txt"
 # Earlier runs on the same 13 papers, measured, each from its own report at the commit named. They are printed as
 # reference lines because every one of them answered in a format the current check rejects, so their cached answers
 # cannot be replayed. Run 2's duplicate groups were counted with the old key, which left effect out, so that one
@@ -87,10 +91,10 @@ WRITE_UP = ("readout", "experiment")
 WORDING = ("sentence_numbers", "note", "authors_conclusion", "context")
 NEW_FIELDS = ["type_a", "type_b", "state_a", "state_b", "part_of_a", "part_of_b", "tag_a", "tag_b",
               "complex_members", "regulation_level", "site_resolved", "modification_type", "readout",
-              "authors_conclusion", "used_to_measure", "screen_hit", "followed_up", "followup_experiment",
+              "authors_conclusion", "author_interpretation", "used_to_measure", "screen_hit", "followed_up", "followup_experiment",
               "disagrees_with_earlier"]
 SPREAD_FIELDS = ["effect", "regulation_level", "direction", "direct", "site_resolved", "screen_hit",
-                 "modification_type"]
+                 "modification_type", "author_interpretation", "tier"]
 # Plain tallies of what the model wrote. Code does not judge whether a row is right: that is done by reading papers.
 COUNTS = [("rows", "rows"), ("dup_groups", "duplicate groups"), ("largest_group", "largest duplicate group"),
           ("state_rows", "rows with a state filled"), ("earlier_work", "earlier-work rows"),
@@ -107,18 +111,55 @@ def use_settings() -> None:
 
 # --- duplicates and counts ---------------------------------------------------------------------------------------
 
-def _slot(organism_name: str, state: str) -> tuple[str | None, str | None]:
-    """What one side of a row must agree on to be the same molecule: its organism and its state (a mark or other
-    modified form). None is "not given", which matches anything."""
-    return organism(organism_name), (name_key(state) or None)
+def _slot(organism_name: str, state: str) -> tuple[str | None, str]:
+    """What one side of a row must agree on to be the same molecule: its organism, where None is "not stated" and
+    matches anything, and its state (a mark or other modified form), which must match exactly.
+
+    An empty state is a state of its own and no longer matches a named one (2026-12-27, after reading the papers
+    behind five groups on the 2026-12-26 sol sheet). A row naming a mark and a row leaving the state empty are
+    usually two measurements: on 33839154 the H3K9me3 row is the anti-H3K9me3 blot and the state-less row is the
+    assay on free histone against the nucleosome, which is about the substrate and not a mark; on 40156869 one row
+    is total Pf H2B.Z and the other acetylated Pf H2B.Z, each ChIPed separately. Both are two rows."""
+    return organism(organism_name), name_key(state)
 
 
-def _clash(x: tuple, y: tuple) -> bool:
-    return any(u and v and u != v for u, v in zip(x, y))
+def _clash(x: tuple, y: tuple, states: bool = True) -> bool:
+    """Whether two sides cannot be the same molecule. `states=False` compares the organisms only, for the one case
+    that is the same claim whatever the state says: the same finding cited from the same earlier paper twice."""
+    (org_x, state_x), (org_y, state_y) = x, y
+    if org_x and org_y and org_x != org_y:
+        return True
+    return states and state_x != state_y
 
 
 def _merge(x: tuple, y: tuple) -> tuple:
-    return tuple(u or v for u, v in zip(x, y))
+    return (x[0] or y[0], x[1] or y[1])
+
+
+def _one_cited_finding(a, b) -> bool:
+    """Whether two rows are one finding cited from the same earlier paper, written twice. A paper often states a
+    cited result in the Introduction and again in the Discussion, and the model writes a row for each: on 40156869
+    sentences 28 and 390 gave two rows apiece for PfSir2A and PfSir2B on Pf H2B.Z, both citing [14], one naming the
+    acetylated form and one not. Neither row carries an experiment or a readout, because neither measured anything
+    here, which is what separates this from two measurements of one pair.
+
+    The same claim, so the effect and the direction must match, and the states and sites may differ only by one
+    side being empty. Two different named marks cited from one reference (H3K9ac and H3K14ac from [55], H3K4me2
+    and H3K4me3 from [35]) are two claims, as they are anywhere else: measured on the 2026-12-26 answers, letting
+    this rule cross two named states took sol from 14 groups to 28 by reuniting exactly the mark pairs the state
+    rule separates."""
+    ref = a.cited_ref.strip()
+    if not (a.source == b.source == "earlier work"
+            and bool(ref) and ref == b.cited_ref.strip()
+            and (a.effect, a.direction) == (b.effect, b.direction)
+            and not any(r.experiment.strip() or r.readout.strip() for r in (a, b))):
+        return False
+    for x, y in ((a.state_a, b.state_a), (a.state_b, b.state_b)):
+        key_x, key_y = name_key(x), name_key(y)
+        if key_x and key_y and key_x != key_y:
+            return False
+    sites_a, sites_b = sites(a.site), sites(b.site)
+    return not (sites_a and sites_b and not sites_a & sites_b)
 
 
 def duplicate_groups(rels: list) -> list[list[int]]:
@@ -126,9 +167,13 @@ def duplicate_groups(rels: list) -> list[list[int]]:
     molecules, in either order (each side matched on its molecule name and its state name, as in `side_keys`), the
     same source, the same effect, the same direction, and no clash:
     - organisms: "not stated" matches any, but two different organisms for one molecule are not duplicates;
-    - states: an empty state matches any, but two different named states (H3K9ac and H3K14ac) are not duplicates;
-    - sites: an empty site matches any (a siteless row beside sited rows for the pair is a duplicate), but rows
-      naming different sites are not (one row per named site is allowed); site lists overlap if they share one.
+    - states: the state must match exactly. Two named states (H3K9ac and H3K14ac) are two relationships, and so are
+      a named state and an empty one, which is usually a second measurement rather than the same claim;
+    - sites: the site must match too. An empty site no longer matches a named one, and rows naming different sites
+      are not duplicates (one row per named site is allowed); two site lists match if they share a position.
+    One narrow exception (`_one_cited_finding`) crosses the state and site rules: two earlier-work rows for the same
+    pair citing the same reference, neither carrying an experiment or a readout, are one cited finding written
+    twice, however their states read.
     Effect is part of the key because ONE ROW PER RELATIONSHIP calls two different claims about one pair two rows
     ("A binds B" and "A phosphorylates B" can both be true); a measured consequence (activates, inhibits) is then
     its own row by the same rule. Pairs carrying more than one effect are counted by `pairs_with_several_effects`.
@@ -147,16 +192,17 @@ def duplicate_groups(rels: list) -> list[list[int]]:
         parent[i], flip[i] = root, flip[i] ^ f
         return root, flip[i]
 
-    def join(i: int, j: int, reversed_: bool) -> bool:
+    def join(i: int, j: int, reversed_: bool, cited_twice: bool = False) -> bool:
         (ri, fi), (rj, fj) = find(i), find(j)
         if ri == rj:
             return True
         f = fi ^ reversed_ ^ fj                          # group j's order relative to group i's
         a, b = slots[rj][::-1] if f else slots[rj]
         x, y = slots[ri]
-        if _clash(x, a) or _clash(y, b):
+        if _clash(x, a, states=not cited_twice) or _clash(y, b, states=not cited_twice):
             return False
-        if site_sets[ri] and site_sets[rj] and not site_sets[ri] & site_sets[rj]:
+        if not cited_twice and (bool(site_sets[ri]) != bool(site_sets[rj])
+                                or (site_sets[ri] and not site_sets[ri] & site_sets[rj])):
             return False
         parent[rj], flip[rj] = ri, f
         slots[ri], site_sets[ri] = [_merge(x, a), _merge(y, b)], site_sets[ri] | site_sets[rj]
@@ -166,6 +212,9 @@ def duplicate_groups(rels: list) -> list[list[int]]:
         if (rels[i].source, rels[i].effect, rels[i].direction) == (rels[j].source, rels[j].effect,
                                                                     rels[j].direction):
             join(i, j, reversed_)
+    for i, j, reversed_ in matching_pairs(keys):         # the one cited finding written twice, whatever its state
+        if _one_cited_finding(rels[i], rels[j]):
+            join(i, j, reversed_, cited_twice=True)
     groups = collections.defaultdict(list)
     for i in range(n):
         groups[find(i)[0]].append(i)
@@ -306,7 +355,14 @@ def run_papers(papers: list[dict], workers: int = WORKERS, budget: float | None 
     """Run every paper, `workers` at a time, and return the runs in paper order. A paper that raises is recorded as
     failed and the others carry on. With a budget, a paper is started only if the money spent so far, plus the high
     estimates of the papers still running, plus its own high estimate, stays within it."""
-    run_one = run_one or (lambda p: extract(p["paper_id"], p["full"].text))
+    def _default_run_one(paper_item: dict) -> ExtractionRun:
+        r = extract(paper_item["paper_id"], paper_item["full"].text,
+                    references=getattr(paper_item["full"], "references", None))
+        if r.relationships:
+            r.relationships = link_relationships(r.relationships, paper_item["full"].text)
+        return r
+
+    run_one = run_one or _default_run_one
     lock = threading.Lock()
     state = {"spent": 0.0, "reserved": 0.0, "done": 0}
 
@@ -589,24 +645,44 @@ def count_table(papers: list[dict], runs: dict[str, ExtractionRun],
     return rows + [cells]
 
 
-def run_facts(papers: list[dict], runs: dict[str, ExtractionRun]) -> list[list[str]]:
-    """What the file name used to say and more: when this run was made, by which model and prompt, from which
-    commit, over which papers, and what it cost. Every judging file carries it, so a renamed file is still
-    traceable."""
+def summary_facts(papers: list[dict], runs: dict[str, ExtractionRun], elapsed_s: float | None) -> dict:
+    """The figures the summary tab states, every one of them already counted elsewhere: the per-paper numbers the
+    papers tab holds, added up, plus the provenance the file name drops. `elapsed_s` is the only thing measured
+    for the tab: how long the whole run actually took, wall clock."""
     rs = [runs[p["paper_id"]] for p in papers]
-    cost = [c["cost_usd"] for x in rs for c in x.calls]
-    return [["date", f"{datetime.date.today():%Y-%m-%d}"],
-            ["model", config.MODEL],
-            ["prompt", f"{PROMPT_FILE} ({config.PROMPT_VERSION}, effort {config.REASONING_EFFORT}, "
-                       f"at most {config.MAX_TOOL_CALLS} tool calls)"],
-            ["prompt_sha256", prompt_sha256()],
-            ["commit", _commit()],
-            ["previous_run", PREVIOUS_RUN],
-            ["papers", f"{len(papers)}: " + ", ".join(p["paper_id"] for p in papers)],
-            ["rows", str(sum(len(x.relationships) for x in rs))],
-            ["assay_notes", str(sum(len(assay_notes(x)) for x in rs))],
-            ["model_calls", str(sum(len(x.calls) for x in rs))],
-            ["cost_usd", "unknown" if None in cost else f"{sum(c or 0 for c in cost):.3f}"]]
+    calls = [c for x in rs for c in x.calls]
+    cost = [c["cost_usd"] for c in calls]
+    return {"date": f"{datetime.date.today():%Y-%m-%d}",
+            "model": config.MODEL,
+            "elapsed_s": elapsed_s,
+            "papers": len(papers),
+            "rows": sum(len(x.relationships) for x in rs),
+            "assay_notes": sum(len(assay_notes(x)) for x in rs),
+            "model_calls": len(calls),
+            "new_calls": sum(not c["cache_hit"] for c in calls),
+            "tool_calls": sum(len(x.tool_calls) for x in rs),
+            "input_tokens": sum(c["prompt_tokens"] for c in calls),
+            "output_tokens": sum(c["completion_tokens"] for c in calls),
+            "cost": "unknown" if None in cost else f"${sum(c or 0 for c in cost):.3f}",
+            "prompt_file": f"{PROMPT_FILE} ({config.PROMPT_VERSION}, effort {config.REASONING_EFFORT}, at most "
+                           f"{config.MAX_TOOL_CALLS} tool calls)",
+            "prompt_sha256": prompt_sha256(),
+            "commit": _commit()}
+
+
+def view_rows(mrows: list[dict]) -> list[dict]:
+    """The working view's rows: values that already exist, in reading order (paper, then tier). No row is left
+    out and none is changed."""
+    out = []
+    for m in sorted(mrows, key=judging.tier_sort_key):
+        r = m["rel"]
+        row = {"id": m["id"], "paper_id": m["paper_id"], "tier": r.tier or classify_tier(r),
+               "verdict": "", "curator_note": ""}
+        for c in judging.VIEW_COLUMNS:
+            if c not in row:
+                row[c] = _value(getattr(r, c))
+        out.append(row)
+    return out
 
 
 def _commit() -> str:
@@ -621,52 +697,9 @@ def _commit() -> str:
         return "unknown"
 
 
-def write_sheet(papers: list[dict], skipped: list[dict], runs: dict[str, ExtractionRun],
-                previous: dict[str, ExtractionRun] | None) -> None:
-    wb = Workbook()
-    mrows = model_rows(papers, runs)
-
-    comp = comparison(papers, runs, mrows)
-    cols = list(comp[0]) if comp else []
-    ws = _sheet(wb, "checked_vs_model", cols, [[x[c] for c in cols] for x in comp],
-                {"checked_a": 16, "checked_b": 16, "checked_effect": 12, "checked_what_changed": 14,
-                 "checked_sentence": 60, "status": 16, "n_candidates": 8, "candidates": 70, "candidate_quotes": 70,
-                 "found": 10, "effect_matches": 10, "your_note": 30, "csv_row": 7, "paper_id": 10}, first=True)
-    for col in ("found", "effect_matches"):
-        _dropdown(ws, cols, col, "yes,no,unsure")
-
-    _sheet(wb, "run", ["field", "value"], run_facts(papers, runs), {"field": 20, "value": 90})
-
-    fields = ["molecule_a", "molecule_b", *[f for f in mrows[0]["rel"].model_dump() if f not in
-                                            ("molecule_a", "molecule_b")]] if mrows else []
-    cols = ["id", "paper_id", "section", "dup_group", "candidate_for_csv_rows", *fields]
-    _sheet(wb, "all_model_rows", cols,
-           [[m["id"], m["paper_id"], m["section"], m["dup_group"], m["candidate_for_csv_rows"],
-             *[_value(getattr(m["rel"], f)) for f in fields]] for m in mrows],
-           {"quote": 80, "readout": 30, "authors_conclusion": 30, "experiment": 30, "note": 40,
-            "evidence_type": 30, "complex_members": 24,
-            "molecule_a": 18, "molecule_b": 18, "context": 24, "citation_note": 24, "section": 14}, wrap=False)
-
-    dups = duplicate_rows(mrows)
-    cols = ["group", "paper_id", "source", "molecule_a", "molecule_b", "rows", "row_ids", "organisms",
-            "differs_in", "differences"]
-    _sheet(wb, "duplicates", cols, [[x[c] for c in cols] for x in dups],
-           {"molecule_a": 20, "molecule_b": 20, "row_ids": 24, "organisms": 30, "differs_in": 40,
-            "differences": 100, "source": 12})
-
-    cols = ["paper_id", "tool", "measured", "experiment"]
-    _sheet(wb, "assay_notes", cols,
-           [[p["paper_id"], a.tool, a.measured, a.experiment]
-            for p in papers for a in assay_notes(runs[p["paper_id"]])],
-           {"paper_id": 12, "tool": 30, "measured": 34, "experiment": 34})
-
-    cols = ["paper_id"] + [f"{k}_{when}" for k, _ in COUNTS for when in ("previous", "now")]
-    _sheet(wb, "counts", cols, count_table(papers, runs, previous), {"paper_id": 16})
-
-    cols = ["paper_id", "pmcid", "title", "xml_source", "sentences", "checked_rows", "status", "rows",
-            "assay_notes", "tool_calls",
-            "model_calls", "input_tokens", "cached_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens",
-            "rate_limit_retries", "waited_s", "cost_usd", "errors", "ai_summary"]
+def _paper_rows(papers: list[dict], skipped: list[dict], runs: dict[str, ExtractionRun],
+                paper_cols: list[str]) -> list[list]:
+    """One line per paper, as the papers tab has always held it."""
     rows = []
     for p in papers:
         run, calls = runs[p["paper_id"]], runs[p["paper_id"]].calls
@@ -682,10 +715,125 @@ def write_sheet(papers: list[dict], skipped: list[dict], runs: dict[str, Extract
                      run.result.summary if run.result else ""])
     for s in skipped:
         rows.append([s["paper_id"], "", "", "", "", len(s["checked"]), f"skipped: {s['reason']}",
-                     *[""] * (len(cols) - 7)])
-    _sheet(wb, "papers", cols, rows, {"title": 40, "errors": 40, "ai_summary": 60, "status": 18})
+                     *[""] * (len(paper_cols) - 7)])
+    return rows
 
+
+def _view_sheet(wb: Workbook, title: str, rows: list[dict], first: bool = False):
+    """One of the two working pages: the same columns, a light band per paper, the header and the id column held
+    in place, and an empty verdict to choose from."""
+    cols = judging.VIEW_COLUMNS
+    ws = _sheet(wb, title, cols, [[x[c] for c in cols] for x in rows], judging.VIEW_WIDTHS, first=first)
+    ws.freeze_panes = "B2"
+    _dropdown(ws, cols, "verdict", judging.VERDICTS)
+    band, shade, paper = PatternFill("solid", fgColor="F2F2F2"), False, None
+    for i, x in enumerate(rows, start=2):
+        if x["paper_id"] != paper:
+            paper, shade = x["paper_id"], not shade
+        if shade:
+            for c in ws[i]:
+                c.fill = band
+    return ws
+
+
+def write_sheet(papers: list[dict], skipped: list[dict], runs: dict[str, ExtractionRun],
+                previous: dict[str, ExtractionRun] | None, elapsed_s: float | None = None) -> None:
+    """The judging workbook: five pages for the reader first, then the data pages they come from.
+
+    The reader's pages are views. They hold no figure that is not already in the pages behind them, except how
+    long the run took, which `main` times.
+    """
+    wb = Workbook()
+    mrows = model_rows(papers, runs)
+    view = view_rows(mrows)
+    comp = comparison(papers, runs, mrows)
+    dups = duplicate_rows(mrows)
     filled, spread = field_use([m["rel"] for m in mrows])
+
+    fields = ["molecule_a", "molecule_b", *[f for f in mrows[0]["rel"].model_dump() if f not in
+                                            ("molecule_a", "molecule_b")]] if mrows else []
+    all_rows_cols = ["id", "paper_id", "section", "dup_group", "candidate_for_csv_rows", *fields]
+    dup_cols = ["group", "paper_id", "source", "molecule_a", "molecule_b", "rows", "row_ids", "organisms",
+                "differs_in", "differences"]
+    assay_cols = ["paper_id", "tool", "measured", "experiment"]
+    count_cols = ["paper_id"] + [f"{k}_{when}" for k, _ in COUNTS for when in ("previous", "now")]
+    paper_cols = ["paper_id", "pmcid", "title", "xml_source", "sentences", "checked_rows", "status", "rows",
+                  "assay_notes", "tool_calls", "model_calls", "input_tokens", "cached_tokens",
+                  "cache_write_tokens", "output_tokens", "reasoning_tokens", "rate_limit_retries", "waited_s",
+                  "cost_usd", "errors", "ai_summary"]
+    comp_cols = list(comp[0]) if comp else []
+    field_use_cols = ["field", "counted", "rows", "of", "value"]
+
+    # 1. read_me
+    _sheet(wb, "read_me", ["part", "text"], judging.read_me_rows(), {"part": 26, "text": 118}, first=True)
+
+    # 2. summary (this replaces the old run tab; the provenance it held is the block at the bottom)
+    facts = summary_facts(papers, runs, elapsed_s)
+    _sheet(wb, "summary", ["what", "value"], judging.summary_rows(facts), {"what": 36, "value": 96})
+
+    # 3. columns: every column of this workbook, once, in the order the pages use them
+    seen, ordered = set(), []
+    for cols in (judging.VIEW_COLUMNS, all_rows_cols, dup_cols, assay_cols, count_cols, paper_cols, comp_cols,
+                 field_use_cols):
+        for c in cols:
+            if c not in seen:
+                seen.add(c)
+                ordered.append(c)
+    counts_meaning = {f"{k}_{when}": f"{label}, {'in the run before this one' if when == 'previous' else 'in this run'}"
+                      for k, label in COUNTS for when in ("previous", "now")}
+    examples = judging.example_values(mrows, {"id": mrows[0]["id"] if mrows else "",
+                                              "paper_id": papers[0]["paper_id"] if papers else "",
+                                              "tier": view[0]["tier"] if view else ""})
+    count_rows = count_table(papers, runs, previous)
+    paper_rows = _paper_rows(papers, skipped, runs, paper_cols)
+    for cols, rows_of_tab in ((judging.VIEW_COLUMNS, [[x[c] for c in judging.VIEW_COLUMNS] for x in view]),
+                              (all_rows_cols, [[m["id"], m["paper_id"], m["section"], m["dup_group"],
+                                                m["candidate_for_csv_rows"]] for m in mrows]),
+                              (dup_cols, [[x[c] for c in dup_cols] for x in dups]),
+                              (assay_cols, [[p["paper_id"], a.tool, a.measured, a.experiment]
+                                            for p in papers for a in assay_notes(runs[p["paper_id"]])]),
+                              (count_cols, count_rows),
+                              (paper_cols, paper_rows),
+                              (comp_cols, [[x[c] for c in comp_cols] for x in comp]),
+                              (field_use_cols, [list(x) for x in filled]),
+                              (["field", "value", "rows"], [list(x) for x in spread])):
+        judging.examples_from(cols, rows_of_tab, examples)
+    _sheet(wb, "columns", ["name", "what_it_means", "values", "written_by", "example"],
+           judging.column_rows(ordered, examples, counts_meaning),
+           {"name": 24, "what_it_means": 86, "values": 40, "written_by": 13, "example": 44})
+
+    # 4 and 5. the working pages
+    _view_sheet(wb, "relationships", view)
+    _view_sheet(wb, "parasite_host", [x for x in view if x["tier"] == "parasite_host"])
+
+    # the data pages, unchanged
+    _sheet(wb, "all_model_rows", all_rows_cols,
+           [[m["id"], m["paper_id"], m["section"], m["dup_group"], m["candidate_for_csv_rows"],
+             *[_value(getattr(m["rel"], f)) for f in fields]] for m in mrows],
+           {"quote": 80, "readout": 30, "authors_conclusion": 30, "experiment": 30, "note": 40,
+            "evidence_type": 30, "complex_members": 24,
+            "molecule_a": 18, "molecule_b": 18, "context": 24, "citation_note": 24, "section": 14}, wrap=False)
+
+    _sheet(wb, "duplicates", dup_cols, [[x[c] for c in dup_cols] for x in dups],
+           {"molecule_a": 20, "molecule_b": 20, "row_ids": 24, "organisms": 30, "differs_in": 40,
+            "differences": 100, "source": 12})
+
+    _sheet(wb, "assay_notes", assay_cols,
+           [[p["paper_id"], a.tool, a.measured, a.experiment]
+            for p in papers for a in assay_notes(runs[p["paper_id"]])],
+           {"paper_id": 12, "tool": 30, "measured": 34, "experiment": 34})
+
+    _sheet(wb, "counts", count_cols, count_rows, {"paper_id": 16})
+
+    _sheet(wb, "papers", paper_cols, paper_rows, {"title": 40, "errors": 40, "ai_summary": 60, "status": 18})
+
+    ws = _sheet(wb, "checked_vs_model", comp_cols, [[x[c] for c in comp_cols] for x in comp],
+                {"checked_a": 16, "checked_b": 16, "checked_effect": 12, "checked_what_changed": 14,
+                 "checked_sentence": 60, "status": 16, "n_candidates": 8, "candidates": 70, "candidate_quotes": 70,
+                 "found": 10, "effect_matches": 10, "your_note": 30, "csv_row": 7, "paper_id": 10})
+    for col in ("found", "effect_matches"):
+        _dropdown(ws, comp_cols, col, "yes,no,unsure")
+
     fu = _sheet(wb, "field_use", ["field", "counted", "rows", "of"], [list(x) for x in filled],
                 {"field": 24, "counted": 26})
     fu.append([])
@@ -764,9 +912,14 @@ def report(papers: list[dict], skipped: list[dict], runs: dict[str, ExtractionRu
     print(f"Citation ok: {sum(r.citation == 'ok' for r in rels)} of {len(rels)}")
     print(f"Assay notes (lab tools, kept out of the rows): {sum(len(assay_notes(x)) for x in rs)}; per paper: "
           + ", ".join(f"{p['paper_id']} {len(assay_notes(x))}" for p, x in zip(papers, rs)))
-    odd = sum((bool(r.state_a) and r.type_a != "protein state") or (bool(r.state_b) and r.type_b != "protein state")
+    odd = sum(((bool(r.state_a) or bool(r.part_of_a)) and r.type_a != "protein state")
+              or ((bool(r.state_b) or bool(r.part_of_b)) and r.type_b != "protein state")
               for r in rels)
-    print(f'Rows with a state filled whose type is not "protein state" (the prompt says it must be): {odd}')
+    print(f'Rows with a state/part filled whose type is not "protein state": {odd}')
+    flagged = sum(bool(getattr(r, "qa_flags", None)) for r in rels)
+    print(f"Rows with cross-field QA flags: {flagged} of {len(rels)}")
+    tier_counts = collections.Counter(getattr(r, "tier", "") or classify_tier(r) for r in rels)
+    print("Evidence tiers: " + (", ".join(f"{k} {v}" for k, v in tier_counts.most_common()) or "none"))
     print_counts(papers, runs, previous,
                  f"Counts (tallies of what the model wrote), the previous run (prompt at {PREVIOUS_RUN}, from the "
                  f"cache) -> this run:" if previous
@@ -818,6 +971,8 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", action="store_true")
     ap.add_argument("--workers", type=int, default=WORKERS, help="papers run at the same time (1: one after another)")
+    ap.add_argument("--export-kb", type=Path, default=None,
+                    help="optional: export edges.tsv and complex_nodes.tsv for Bayesian inference to this directory")
     ap.add_argument("--budget", type=float, default=None,
                     help="optional: start no paper whose high estimate could take new spending past this (USD)")
     args = ap.parse_args(argv)
@@ -843,10 +998,16 @@ def main(argv: list[str] | None = None) -> None:
     if sheet_path().exists():
         sys.exit(f"{sheet_path().relative_to(config.ROOT)} exists; move or rename it first (it may hold your "
                  f"judgements). Nothing was run.")
+    started = time.monotonic()
     runs = run_papers(papers, args.workers, args.budget)
-    write_sheet(papers, skipped, runs, previous)
+    elapsed_s = time.monotonic() - started
+    write_sheet(papers, skipped, runs, previous, elapsed_s)
     report(papers, skipped, runs, previous, args.workers)
     print(f"\nWrote {sheet_path().relative_to(config.ROOT)} (git-ignored; holds paper text)")
+    if args.export_kb is not None:
+        edges_p, comp_p = export_bayesian_kb({p["paper_id"]: runs[p["paper_id"]].relationships for p in papers},
+                                             args.export_kb)
+        print(f"Exported Bayesian KB TSVs: {edges_p}, {comp_p}")
 
 
 if __name__ == "__main__":

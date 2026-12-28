@@ -71,8 +71,14 @@ exists now is:
    change is a new version), the strict answer check, the find_sentence tool, the disk cache, and
    `stage3.py`, which runs the batch-3 papers and lists candidates for each hand-checked row. It
    answers two questions: does the model reply in our format, and what did it write? Whether a row is
-   right is decided by reading the paper. The earlier trial and stage-2 runs (prompts v1 and v1b) are
-   in git history, at commits 8dd5a28 and earlier.
+   right is decided by reading the paper. After the model answers, code adds only what it can check:
+   `tier.py` sorts each row into an evidence tier, `link.py` looks names up in the gene dictionary,
+   `schema.qa_flags` flags fields that contradict each other, and `export_kb.py` writes the signed
+   edges. None of them drops or alters a row. `judging.py` builds the reader's pages of the judging
+   workbook (read_me, summary, columns, relationships, parasite_host); they are views and compute
+   nothing. `extract_v3.txt` is an archive of a prompt measured on 2026-12-26, not what runs. The
+   earlier trial and stage-2 runs (prompts v1 and v1b) are in the original repository's git history,
+   at commits 8dd5a28 and earlier.
 
 The answer key is the goal: about 60 human-checked papers across all five families. There is no
 accuracy figure for the whole pipeline, because there is no pipeline right now.
