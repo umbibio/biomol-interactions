@@ -33,7 +33,7 @@ more than one effect are counted on their own line. Code reports the groups and 
 group.
 
 The sheet (review/<date>_batch3_<model>.xlsx, one per model and day) holds paper text: it is git-ignored and must
-never be committed. An existing sheet is never overwritten. Its "run" tab carries the provenance the file name does
+never be committed. An existing sheet is never overwritten. Its summary page carries the provenance the file name does
 not: the date, model, prompt version and sha256, commit, papers, rows and cost.
 """
 from __future__ import annotations
@@ -71,7 +71,7 @@ WORKERS = 4
 ROWS = config.ROOT / "review" / "pf_batch03_interactions.csv"
 DOWNLOADS = config.ROOT / ".cache" / "downloads" / "pf_batch03"
 SHEET_DIR = config.ROOT / "review"
-WHAT = "batch3"            # file names are <date>_<what>_<model>.xlsx; the provenance is in the sheet's "run" tab
+WHAT = "batch3"            # file names are <date>_<what>_<model>.xlsx; the provenance is on the summary page
 PROMPT_FILE = f"src/biomol/extraction/prompts/extract_{PROMPT_VERSION}.txt"
 # Earlier runs on the same 13 papers, measured, each from its own report at the commit named. They are printed as
 # reference lines because every one of them answered in a format the current check rejects, so their cached answers

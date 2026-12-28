@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import typing
 
-from .schema import Relationship
+from .schema import AssayNote, Relationship
 
 # The order the working view sorts tiers in: the ones a curator most wants to read come first.
 TIER_ORDER = ["targeted_gold_standard", "high_throughput_or_indirect", "parasite_host", "earlier_work_lead",
@@ -235,6 +235,9 @@ MEANING.update({
 })
 
 YOURS = {"verdict", "curator_note", "found", "effect_matches", "your_note"}
+# Everything the model is asked for, read off the answer format: its rows, its assay notes, and the summary it
+# writes for each paper, which the papers page calls ai_summary.
+WRITTEN_BY_MODEL = set(Relationship.model_fields) | set(AssayNote.model_fields) | {"ai_summary"}
 
 
 def written_by(column: str) -> str:
@@ -242,7 +245,7 @@ def written_by(column: str) -> str:
     not asked for and the reader does not fill in was worked out by the code."""
     if column in YOURS:
         return "you"
-    return "the model" if column in Relationship.model_fields else "the code"
+    return "the model" if column in WRITTEN_BY_MODEL else "the code"
 
 
 def allowed_values(column: str) -> str:

@@ -25,11 +25,18 @@ over to *Toxoplasma gondii*.
 4. The answer is checked against a strict schema. A malformed answer costs one
    retry with the errors attached; a second failure marks that paper failed and
    the other papers carry on.
-5. Code then copies the quote from the sentences each row cites and checks that
-   both molecule names appear in it. A bad citation marks the row. Code never
-   removes or alters a row, and never decides one is wrong.
-6. The result is a spreadsheet a person reads. Whether a row is right is
-   decided by reading the paper.
+5. Code then adds only what it can check by itself: it copies the quote from
+   the sentences each row cites and checks that both molecule names appear in
+   it, sorts the row into one of the evidence tiers, looks the molecule names
+   up in the gene dictionary, and records fields that contradict each other. A
+   bad citation marks the row. Code never removes or alters a row, and never
+   decides one is wrong.
+6. The result is a spreadsheet a person reads, which opens with five pages for
+   the reader before the data: what the file is, what the run was, what every
+   column means, the working page with a column for the verdict, and the
+   parasite-to-host rows on their own. Whether a row is right is decided by
+   reading the paper. `--export-kb` also writes the signed edges, and a row
+   whose authors argue against the finding is never signed.
 
 Four papers run at once, and every model answer is cached on disk, so replaying
 a run costs nothing.
@@ -49,7 +56,9 @@ The two can differ, and both matter.
 
 Two models are compared on the same prompt: `gpt-6.2-sol` and `gpt-6.1-terra`,
 the second about a quarter of the cost. On the 13-paper batch, the most recent
-run produced 640 rows for $4.61 and 409 rows for $1.20 respectively.
+run produced 574 rows for $3.49 and 345 rows for $1.01 respectively, on prompt
+v2.7, whose sent text hashes `7c317ecf`. Two runs of the same prompt differ by
+roughly a third of the rows, so a single run's count is not a measurement.
 
 51 papers have been used so far, 37 in development and 14 in testing, with no
 overlap. The hand-curated reference rows live in `review/`. Fresh papers are
@@ -84,10 +93,13 @@ evidence, which is standard for an interaction table.
 src/biomol/extraction/      the pipeline: prompt, schema, model call, checks
 src/biomol/gene_recognition/ gene and alias matching
 src/biomol/extraction/prompts/extract_v2.txt
-                            the prompt, with a curation note after the ---
-                            marker recording every version and why
+                            the prompt, exactly as the model receives it. The
+                            curation note recording every version and why is
+                            kept in the working repository, not here
+src/biomol/extraction/prompts/extract_v3.txt
+                            an archive of a prompt measured once, not what runs
 review/                     hand-curated reference rows
 genes/                      gene dictionaries for Plasmodium and Toxoplasma
 Benchmark/                  held-out and practice sets
-tests/                      118 tests
+tests/                      131 tests
 ```

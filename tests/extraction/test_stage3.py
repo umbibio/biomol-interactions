@@ -340,6 +340,8 @@ def test_the_working_view_is_a_view_and_explains_every_column():
     assert dict((r[0], r[3]) for r in rows)["readout"] == "the model"
     assert dict((r[0], r[3]) for r in rows)["tier"] == "the code"
     assert dict((r[0], r[3]) for r in rows)["verdict"] == "you"
+    # the model also writes the assay notes and the per-paper summary, which the papers page calls ai_summary
+    assert [judging.written_by(c) for c in ("tool", "measured", "ai_summary")] == ["the model"] * 3
     assert "increase" in dict((r[0], r[2]) for r in rows)["direction"]
     assert judging.column_rows(["not_a_column"], {})[0][1].startswith("No definition")
 
